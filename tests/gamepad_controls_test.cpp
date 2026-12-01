@@ -101,6 +101,22 @@ void TwoFingerMode() {
     a = c.Update(Pad(128, 128, B::L1, false), false); CHECK(!a.two_fingers && !a.press); // L1 alone
 }
 
+void TwoFingerModifierRelease() {
+    GamepadControls c; // the modifier is held continuously: both reference ports drop the gesture with it
+    auto a = c.Update(Pad(128, 128, B::L1, true), false);
+    CHECK(a.two_fingers && !a.press && (a.consumed_buttons & B::L1) == B::L1);
+    a = c.Update(Pad(128, 128, 0, true), false); // LB released, View still held
+    CHECK(!a.two_fingers && a.press && (a.consumed_buttons & B::L1) == 0); // the click comes back
+    a = c.Update(Pad(222, 128, 0, true), false); // the swipe stays spent for the rest of this hold
+    CHECK(!a.drag && a.press && a.swipe_x == 0 && a.swipe_y == 0);
+    a = c.Update(Pad(128, 128, B::L1, true), false); // LB again: two fingers again
+    CHECK(a.two_fingers && !a.press && (a.consumed_buttons & B::L1) == B::L1);
+    a = c.Update(Pad(128, 128, 0, false), false); // View released: the hold is over
+    CHECK(!a.two_fingers && !a.press && !a.drag);
+    a = c.Update(Pad(222, 128, 0, true), false); // a fresh hold swipes normally
+    CHECK(a.drag && a.swipe_x == 1);
+}
+
 void MotionToggle() {
     GamepadControls c;
     auto a = c.Update(Pad(128, 128, B::L3), false);
@@ -195,6 +211,72 @@ void Rearm() {
     t = m.Update(Pad(128, 128, B::L3 | B::R3), false); CHECK(t.toggle_motion);
 }
 
+void RearmSuppression() {
+    GamepadControls c; // a cancelled View hold keeps its stick off the camera while it is released
+    c.Update(Pad(222, 128, 0, true), false);
+    c.Cancel();
+    auto a = c.Update(Pad(222, 128, 0, true), false);
+    CHECK(a.suppress_right_stick && !a.press && !a.drag && a.swipe_x == 0);
+    GamepadControls m; // the chord that keeps the re-arm alive owns the stick as well
+    m.Update(Pad(128, 128, B::L3 | B::R3), false);
+    m.Cancel();
+    a = m.Update(Pad(222, 128, B::L3 | B::R3), false);
+    CHECK(a.suppress_right_stick && !a.toggle_motion);
+    CHECK((a.consumed_buttons & (B::L3 | B::R3)) == (B::L3 | B::R3)); // the held chord stays swallowed
+    GamepadControls d; // a plain deflection is not a gesture: the camera keeps it
+    d.Update(Pad(222, 128, 0, true), false);
+    d.Cancel();
+    a = d.Update(Pad(222, 128, 0, false), false);
+    CHECK(!a.suppress_right_stick && !a.drag && a.swipe_x == 0);
+    GamepadControls n; // a native touchpad's View is its own click: nothing is suppressed for it
+    GamepadSample native = Pad(222, 128, 0, true);
+    native.emulate_touch = false;
+    n.Update(native, false);
+    n.Cancel();
+    a = n.Update(native, false);
+    CHECK(!a.suppress_right_stick && !a.drag);
+}
+
+void RecenterEdge() {
+    GamepadControls c; // a press outside spray is not a latch
+    auto a = c.Update(Pad(128, 128, B::R1), false);
+    CHECK(!a.recenter);
+    a = c.Update(Pad(128, 128, B::L3 | B::R3 | B::R1), false); // entering spray with RB already held
+    CHECK(a.toggle_motion && a.recenter && (a.consumed_buttons & B::R1) == B::R1);
+    a = c.Update(Pad(128, 128, B::R1), true); // held: the one recenter is not repeated
+    CHECK(!a.recenter);
+    a = c.Update(Pad(128, 128, 0), true);
+    a = c.Update(Pad(128, 128, B::R1), true);
+    CHECK(a.recenter); // a fresh press inside spray
+}
+
+void Aim() {
+    CHECK(GamepadControls::AimCurve(0.0) == 0.0);
+    CHECK(GamepadControls::AimCurve(0.15) == 0.0); // inside the dead zone: no drift
+    CHECK(GamepadControls::AimCurve(-0.1) == 0.0);
+    CHECK(GamepadControls::AimCurve(1.0) == 1.0); // a full push stays full speed
+    CHECK(std::abs(GamepadControls::AimCurve(0.575) - 0.25) < 1e-12); // half the rest, a quarter of the speed
+    CHECK(std::abs(GamepadControls::AimCurve(-0.575) + 0.25) < 1e-12);
+    CHECK(GamepadControls::AimCurve(0.4) < 0.5 * GamepadControls::AimCurve(0.8)); // quadratic, not linear
+}
+
+void SpraySticks() {
+    GamepadControls c;
+    auto a = c.Update(Pad(222, 222, 0), true);
+    CHECK(a.suppress_left_stick && a.suppress_right_stick);
+    GamepadSample both = Pad(222, 222, 0);
+    both.lx = 34; both.ly = 200;
+    a = c.Update(both, true); // either stick is the can's: still both neutralised for the guest
+    CHECK(a.suppress_left_stick && a.suppress_right_stick);
+    a = c.Update(Pad(222, 222, 0, true), true); // a View swipe keeps the left stick (walking)
+    CHECK(a.drag && a.suppress_right_stick && !a.suppress_left_stick);
+    GamepadControls n; // native sensors are never touched
+    GamepadSample native = Pad(222, 222, 0);
+    native.emulate_motion = false;
+    a = n.Update(native, true);
+    CHECK(!a.suppress_left_stick && !a.suppress_right_stick);
+}
+
 void NativePassthrough() {
     GamepadControls c;
     GamepadSample native = Pad(222, 128, B::L1 | B::R2, true);
@@ -211,9 +293,12 @@ void NativePassthrough() {
 
 int main() {
     PressHold(); Directions(); Hysteresis(); AttackDuringDrag(); TwoFingerMode();
-    MotionToggle(); SprayMasks(); Safety(); Rearm(); NativePassthrough();
+    TwoFingerModifierRelease(); MotionToggle(); SprayMasks(); Safety(); Rearm();
+    RearmSuppression(); RecenterEdge(); Aim(); SpraySticks(); NativePassthrough();
     std::printf("Gamepad controls: neutral, directions, hysteresis, press-hold/cancel, drag latch, "
-                "two fingers, motion toggle, spray masks, safety rearm, native passthrough: %s\n",
+                "two fingers (modifier held, released), motion toggle, spray masks, safety rearm, "
+                "re-arm stick suppression, recenter edge, quadratic aim, both sticks in spray, "
+                "native passthrough: %s\n",
                 failures == 0 ? "PASS" : "FAIL");
     return failures == 0 ? 0 : 1;
 }

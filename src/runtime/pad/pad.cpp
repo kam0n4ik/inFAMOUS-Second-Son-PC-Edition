@@ -173,6 +173,8 @@ void Fill(PadData& d, s32 slot, Input::ReadInfo* info = nullptr) {
         controls.buttons = p.buttons;
         controls.rx = p.rx;
         controls.ry = p.ry;
+        controls.lx = p.lx;
+        controls.ly = p.ly;
     }
     if (keyboard) {
         v = Input::Player1().Read(now, controls);
@@ -186,6 +188,9 @@ void Fill(PadData& d, s32 slot, Input::ReadInfo* info = nullptr) {
         p.buttons &= ~v.consumed_gamepad_buttons;
         if (v.suppress_gamepad_camera) {
             p.rx = p.ry = 128;
+        }
+        if (v.suppress_gamepad_left_stick) {
+            p.lx = p.ly = 128; // spray: both sticks aim the can, the character stays put
         }
         Input::TuneRightStick(p.rx, p.ry, g_tuning); // the camera stick ([Gamepad]; neutral: unchanged)
         buttons |= p.buttons;

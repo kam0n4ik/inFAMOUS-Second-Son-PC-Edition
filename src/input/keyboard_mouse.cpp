@@ -597,10 +597,45 @@ PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
         menu_gap_ = true;
     }
 
+    // Controller View click timing (both reference ports): the finger lands with the press, the
+    // click follows kVirtualClickLeadUs later, is held at least kVirtualClickHoldUs and the finger
+    // lingers kVirtualClickTailUs after it. A swipe, two fingers or a lost pad cancel it at once:
+    // a cancelled click is not played out into the game.
+    if (gp.drag || gp.two_fingers || !gamepad.connected || !gamepad.focused) {
+        gp_click_ = gp_click_held_ = false;
+    }
+    if (gp.press) {
+        if (!gp_click_ || !gp_click_held_) { // a new press, also one inside the previous tail
+            gp_click_ = gp_click_held_ = true;
+            gp_click_down_us_ = now_us;
+        }
+    } else if (gp_click_held_) {
+        gp_click_held_ = false;
+        gp_click_up_us_ = std::max(now_us, gp_click_down_us_ + kVirtualClickLeadUs + kVirtualClickHoldUs);
+    }
+    bool gp_click_button = false;
+    if (gp_click_) {
+        if (!gp_click_held_ && now_us >= gp_click_up_us_ + kVirtualClickTailUs) {
+            gp_click_ = false; // the tail is over: the finger lifts
+        } else {
+            const u64 click_start = gp_click_down_us_ + kVirtualClickLeadUs;
+            gp_click_button = now_us >= click_start && (gp_click_held_ || now_us < gp_click_up_us_);
+        }
+    }
+    // Two fingers: both contacts land, the click follows kVirtualClickLeadUs later.
+    if (gp.two_fingers && !gp_two_) {
+        gp_two_ = true;
+        gp_two_start_us_ = now_us;
+    } else if (!gp.two_fingers) {
+        gp_two_ = false;
+    }
+    const bool gp_two_click = gp_two_ && now_us >= gp_two_start_us_ + kVirtualClickLeadUs;
+
     PadState s;
     s.consumed_gamepad_buttons = gp.consumed_buttons;
     s.suppress_gamepad_camera = gp.suppress_right_stick;
-    if (gp.press || gp.two_fingers) {
+    s.suppress_gamepad_left_stick = gp.suppress_left_stick;
+    if (gp_click_button || gp_two_click) {
         s.buttons |= Button::TouchPad;
     }
     for (const auto& b : kButtons) {
@@ -642,17 +677,22 @@ PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
     // Touch pad: a held TouchDrag puts a finger down at the centre and the mouse drags it; the
     // TouchPad button touches the centre while held (a real click presses a finger on the pad).
     const bool drag = Pressed(Action::TouchDrag) || gp.drag;
-    const bool starting_drag = drag && !drag_;
-    if (gp.drag && starting_drag) {
+    const bool gp_drag_start = gp.drag && !gp_drag_; // the gamepad's own edge, not the merged one
+    gp_drag_ = gp.drag;
+    if (gp_drag_start) {
+        // Timed from this reading even when a keyboard drag already holds the finger: otherwise the
+        // swipe would be measured from that earlier gesture and jump straight to its endpoint.
         gamepad_swipe_start_us_ = now_us;
     }
-    if (drag && !drag_) {
+    if (drag && (!drag_ || gp_drag_start)) {
         drag_x_ = kTouchWidth / 2.0 - gp.swipe_x * GamepadControls::kSwipeWidth / 2.0;
         drag_y_ = kTouchHeight / 2.0 - gp.swipe_y * GamepadControls::kSwipeHeight / 2.0;
         finger_id_ = NextTouchId(); // a swipe releases the click contact and starts a fresh gesture
     }
     drag_ = drag;
-    const bool tap = Pressed(Action::TouchPad) || gp.press;
+    // The keyboard's own touchpad key is immediate; the controller's click plays the finger first
+    // and the click after kVirtualClickLeadUs (the contact stays down for the tail).
+    const bool tap = Pressed(Action::TouchPad) || gp_click_;
     if (tap && !tap_ && !drag_) {
         finger_id_ = NextTouchId();
     }
@@ -683,8 +723,18 @@ PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
         motion_.Turn(-mdx * k, -mdy * k); // mouse right = turn right, mouse up = front up
         if (gamepad.connected && gamepad.focused && gamepad.emulate_motion && !gamepad.view) {
             const auto axis = [](u8 v) { return v >= 128 ? (v - 128) / 127.0 : (v - 128) / 128.0; };
+            // Either stick points the can (the larger deflection per axis, as in the reference
+            // ports) with the quadratic aim curve: slow for tracing a stencil, fast at full tilt.
+            double ax = axis(gamepad.rx), ay = axis(gamepad.ry);
+            const double left_x = axis(gamepad.lx), left_y = axis(gamepad.ly);
+            if (std::abs(left_x) > std::abs(ax)) {
+                ax = left_x;
+            }
+            if (std::abs(left_y) > std::abs(ay)) {
+                ay = left_y;
+            }
             const double rate = GamepadControls::kMotionRadiansPerSecond * settings_.motion_sensitivity * dt;
-            motion_.Turn(-axis(gamepad.rx) * rate, -axis(gamepad.ry) * rate);
+            motion_.Turn(-GamepadControls::AimCurve(ax) * rate, -GamepadControls::AimCurve(ay) * rate);
         }
     } else if (drag_) {
         if (gp.drag) {
@@ -763,6 +813,7 @@ PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
 void KeyboardMouse::SuspendGamepad() {
     std::scoped_lock lock{mutex_};
     gamepad_controls_.Cancel();
+    gp_click_ = gp_click_held_ = gp_two_ = gp_drag_ = false; // a cancelled click is not played out
     has_last_ = false;
     if (gamepad_motion_) {
         motion_mode_ = gamepad_motion_ = false;
@@ -776,6 +827,7 @@ void KeyboardMouse::ResetOrientation() {
     motion_mode_ = false;
     gamepad_motion_ = false;
     gamepad_controls_.Cancel();
+    gp_click_ = gp_click_held_ = gp_two_ = gp_drag_ = false;
     has_last_ = false;
 }
 
