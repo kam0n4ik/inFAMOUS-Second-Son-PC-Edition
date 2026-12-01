@@ -13,7 +13,9 @@ Both switches are registered in `src/settings/experiments.cpp` under **Particles
 | `SSPC_PARTICLE_LATE_READ` | Off (`0` / unset) | None | Moves particle control-block readback (`0x3edef0`) from mid-frame (`0x29cd1e`) to the start of the next frame via a code cave at `0x3ee160`, right before `ParticleUpdate` (`0x3ee7d0`). Keeps end-of-frame `0x3ee470` at `0x29cd56`. |
 | `SSPC_PARTICLE_LIGHT_ONE_SUBMIT` | Off (`0` / unset) | Requires `SSPC_PARTICLE_LATE_READ=1` | Replaces the per-particle-light compute ring submit (`call 0x1691e0` at `0x3f4036`, inside `0x3f3ed0`) with a 5-byte NOP so light DMAs ride `0x3ee7d0`'s submit. Refused if `SSPC_PARTICLE_LATE_READ` is not enabled. |
 
-Only exact `"1"` enables either switch.
+Only exact `"1"` enables either switch. Both switches also refuse to install when the unsafe REA-3
+diagnostic override `SSPC_R9_REA3_SAFE_RESET=0` is set (see §2); that refusal is enforced before any guest
+byte is written, and with both switches off the guard is not reached.
 
 ## Verified Byte Sites (`CUSA00004` `01.07`)
 
@@ -42,7 +44,7 @@ Note: The earlier audit note `FEPES-CASTLESEA.md` listed the cave as 46/44 bytes
 - REA-3 hooks `0x1695e0` (`ComputeWaitHook`) and defers only waits whose return address equals `eboot_base + 0x29cd5b` (`kWaitBReturn`, the return address of `0x29cd56: call 0x3ee470`).
 - The kept join call at `0x29cd56` is untouched (verified via `kJoinOriginal`), so REA-3 continues to match `kWaitBReturn` for end-of-frame wait B.
 - The cave's `call 0x3ee470` at `0x3ee172` returns to `0x3ee177 != 0x29cd5b`, so REA-3 does **not** falsely defer the cave's synchronous wait before `ParticleUpdate` (`0x3ee7d0`).
-- With REA-3 safe reset enabled (the default), `ComputeResetBarrier()` at `SubmitFrame`'s return ensures frame $N$'s compute submission finishes before `0x169660` resets the compute command buffer — so frame $N+1$'s cave readback sees completed frame $N$ results. Do **not** combine with the unsafe A/B diagnostic `SSPC_R9_REA3_SAFE_RESET=0`.
+- With REA-3 safe reset enabled (the default), `ComputeResetBarrier()` at `SubmitFrame`'s return ensures frame $N$'s compute submission finishes before `0x169660` resets the compute command buffer — so frame $N+1$'s cave readback sees completed frame $N$ results. The late read depends on that ordering, so `InstallFromEnvironment` **refuses to install** when the explicitly unsafe A/B diagnostic `SSPC_R9_REA3_SAFE_RESET=0` is set: it logs an error and returns before reading or writing any guest byte (the image stays untouched, the rest of the boot continues).
 
 ### 3. Why `SSPC_PARTICLE_LIGHT_ONE_SUBMIT` Is an Independent Switch
 - With `SSPC_PARTICLE_LATE_READ=1`, `0x3edef0` -> `0x3f3ed0` runs in the cave immediately before `0x3ee7d0` (`ParticleUpdate`). NOPing `0x3f4036` (`call 0x1691e0`) defers submission of the recorded particle-light `DMA_DATA` packets until `0x3ee7d0`'s first ring submit.
@@ -58,3 +60,5 @@ Note: The earlier audit note `FEPES-CASTLESEA.md` listed the cave as 46/44 bytes
 ## Isolated Tests
 
 `tests/particle_late_read_test.cpp` builds directly against `src/engine/particles/particle_late_read.cpp` using synthetic buffers (no proprietary game fixture) to test env parsing, default-OFF behavior, dependency enforcement, exact byte writes, single-byte mismatch refusals across all 5 sites, all-or-nothing guarantees, truncated/empty/unmapped image refusals, double-apply refusal, and x86-64 RIP-relative displacement math.
+
+The `SSPC_R9_REA3_SAFE_RESET=0` refusal lives in the Windows loader path (`#ifdef _WIN32`); it is verified by source inspection and is not exercisable from the Linux native test, which calls the non-Windows stub.
