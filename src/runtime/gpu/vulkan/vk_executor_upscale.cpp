@@ -278,6 +278,7 @@ void Executor::InvalidateBoundState() {
     gfx_pipeline_ = VK_NULL_HANDLE;
     push_layout_ = VK_NULL_HANDLE;
     desc_layout_ = VK_NULL_HANDLE;
+    desc_layout_cs_ = VK_NULL_HANDLE;
     vb_valid_ = false;
     ib_last_ = VK_NULL_HANDLE;
     ib_type_last_ = VK_INDEX_TYPE_MAX_ENUM;

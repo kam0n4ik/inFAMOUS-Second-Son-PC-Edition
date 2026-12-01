@@ -516,6 +516,9 @@ bool ImageCache::Upload(CachedImage& img, VkCommandBuffer cb, u64 seq, std::stri
              .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &uni},
         };
         f.vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, detile_layout_, 0, 3, w);
+        if (compute_push_ != nullptr) {
+            compute_push_(compute_push_ctx_); // (a different compute layout - the compute push descriptors are gone)
+        }
         f.vkCmdDispatch(cb, std::max(p.dispatch_x, 1u), 1, 1);
         mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         mb.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
@@ -1371,6 +1374,9 @@ bool ImageCache::WriteBackAndRetire(CachedImage* img, VkCommandBuffer cb, u64 se
              .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &u},
         };
         f.vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, detile_layout_, 0, 3, w);
+        if (compute_push_ != nullptr) {
+            compute_push_(compute_push_ctx_); // (a different compute layout - the compute push descriptors are gone)
+        }
     };
     const auto barrier = [&](VkPipelineStageFlags2 src_stage, VkAccessFlags2 src, VkPipelineStageFlags2 dst_stage,
                              VkAccessFlags2 dst) {

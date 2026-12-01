@@ -293,9 +293,16 @@ Executor::Executor(DeviceContext& ctx, Timeline& timeline, StreamRing& ring, Gue
     : ctx_(ctx), timeline_(timeline), ring_(ring), guest_(guest), buffers_(buffers), images_(images), pipelines_(pipelines),
       frontend_(frontend), presenter_(presenter), gds_(gds), options_(options) {
     images_.SetBeforeUpload([](void* self) { static_cast<Executor*>(self)->BeforeUpload(); }, this);
+    images_.SetComputePush([](void* self) { static_cast<Executor*>(self)->desc_layout_cs_ = VK_NULL_HANDLE; }, this);
     buffers_.SetBeforeUpload([](void* self) { static_cast<Executor*>(self)->BeforeUpload(); }, this);
     // (FB-7: a kept-back write-back bound its own compute pipeline and pushed its constants inside the batch)
-    buffers_.SetAfterDispatch([](void* self) { static_cast<Executor*>(self)->push_layout_ = VK_NULL_HANDLE; }, this);
+    buffers_.SetAfterDispatch(
+        [](void* self) {
+            Executor* e = static_cast<Executor*>(self);
+            e->push_layout_ = VK_NULL_HANDLE;   // (its own push constants)
+            e->desc_layout_cs_ = VK_NULL_HANDLE; // (its own compute descriptors - the wb_diff shader)
+        },
+        this);
     if (char v[8] = {}; GetEnvironmentVariableA("SSPC_DIAG_BIND_SHADOW", v, sizeof(v)) == 2 && std::string_view(v) == "on") {
         bind_shadow_ = true;
         SSPC_LOG(GPU, Warning, "EXPERIMENT: SSPC_DIAG_BIND_SHADOW=on - descriptor pushes and buffer bindings a draw "
@@ -682,6 +689,7 @@ bool Executor::Begin() {
     gfx_pipeline_ = VK_NULL_HANDLE; // a new command buffer: nothing bound or pushed yet
     push_layout_ = VK_NULL_HANDLE;
     desc_layout_ = VK_NULL_HANDLE;
+    desc_layout_cs_ = VK_NULL_HANDLE;
     vb_valid_ = false;
     ib_last_ = VK_NULL_HANDLE;
     ib_type_last_ = VK_INDEX_TYPE_MAX_ENUM;
@@ -3526,50 +3534,47 @@ bool Executor::PushDescriptors(const PipelineObjects& p, VkPipelineBindPoint bin
         // each draw - but most of its descriptors do: P4.7 pushes only those that differ from what this command buffer
         // pushed with this layout; push descriptors are updated incrementally, a push with another layout makes them all
         // undefined - then the whole set again)
-        if (bind != VK_PIPELINE_BIND_POINT_GRAPHICS || !bind_shadow_) {
+        const bool graphics = bind == VK_PIPELINE_BIND_POINT_GRAPHICS;
+        const bool compute = bind == VK_PIPELINE_BIND_POINT_COMPUTE;
+        if ((!graphics && !compute) || !bind_shadow_) {
             f.vkCmdPushDescriptorSetKHR(cur_.cb, bind, p.layout, 0, static_cast<u32>(w.size()), w.data());
             return true;
         }
-        stats_.desc_wanted += w.size();
-        const bool same_layout = p.layout == desc_layout_;
-        if (!same_layout) {
-            for (DescShadow& d : desc_shadow_) {
+        // The compute bind point has its own push-descriptor bank (per-bind-point isolation), so a compute dispatch
+        // shadows independently of draws. Either way: only the bindings that differ from what this command buffer last
+        // pushed with this layout are pushed again; push descriptors are updated incrementally, and a push with another
+        // layout makes them all undefined - then the whole set again (same_layout below).
+        VkPipelineLayout& layout = compute ? desc_layout_cs_ : desc_layout_;
+        std::vector<DescShadow>& shadow = compute ? desc_shadow_cs_ : desc_shadow_;
+        std::vector<VkWriteDescriptorSet>& changed = compute ? desc_changed_cs_ : desc_changed_;
+        u64& wanted = compute ? stats_.desc_cs_wanted : stats_.desc_wanted;
+        u64& pushed = compute ? stats_.desc_cs_pushed : stats_.desc_pushed;
+        u64& skipped = compute ? stats_.desc_cs_skipped : stats_.desc_push_skipped;
+        wanted += w.size();
+        if (p.layout != layout) {
+            for (DescShadow& d : shadow) {
                 d.valid = false;
             }
-            desc_layout_ = p.layout;
+            layout = p.layout;
         }
-        desc_changed_.clear();
+        changed.clear();
         for (const VkWriteDescriptorSet& x : w) {
-            if (x.dstBinding >= desc_shadow_.size()) {
-                desc_shadow_.resize(x.dstBinding + 1);
+            if (x.dstBinding >= shadow.size()) {
+                shadow.resize(x.dstBinding + 1);
             }
-            DescShadow& d = desc_shadow_[x.dstBinding];
-            const bool buffer = x.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            const bool same = x.descriptorCount == 1 && d.valid && d.type == x.descriptorType &&
-                              (buffer ? (d.buffer.buffer == x.pBufferInfo->buffer &&
-                                         d.buffer.offset == x.pBufferInfo->offset && d.buffer.range == x.pBufferInfo->range)
-                                      : (d.image.sampler == x.pImageInfo->sampler &&
-                                         d.image.imageView == x.pImageInfo->imageView &&
-                                         d.image.imageLayout == x.pImageInfo->imageLayout));
-            if (same) {
+            DescShadow& d = shadow[x.dstBinding];
+            if (DescriptorShadowMatches(d, x)) {
                 continue;
             }
-            desc_changed_.push_back(x);
-            d.valid = x.descriptorCount == 1; // (an array of views: pushed whole each time)
-            d.type = x.descriptorType;
-            if (buffer) {
-                d.buffer = *x.pBufferInfo;
-            } else {
-                d.image = *x.pImageInfo;
-            }
+            changed.push_back(x);
+            DescriptorShadowApply(d, x);
         }
-        if (desc_changed_.empty()) {
-            ++stats_.desc_push_skipped;
+        if (changed.empty()) {
+            ++skipped;
             return true;
         }
-        stats_.desc_pushed += desc_changed_.size();
-        f.vkCmdPushDescriptorSetKHR(cur_.cb, bind, p.layout, 0, static_cast<u32>(desc_changed_.size()),
-                                    desc_changed_.data());
+        pushed += changed.size();
+        f.vkCmdPushDescriptorSetKHR(cur_.cb, bind, p.layout, 0, static_cast<u32>(changed.size()), changed.data());
         return true;
     }
     const VkDescriptorSetAllocateInfo ai{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
@@ -3587,6 +3592,8 @@ bool Executor::PushDescriptors(const PipelineObjects& p, VkPipelineBindPoint bin
     f.vkCmdBindDescriptorSets(cur_.cb, bind, p.layout, 0, 1, &set, 0, nullptr);
     if (bind == VK_PIPELINE_BIND_POINT_GRAPHICS) {
         desc_layout_ = VK_NULL_HANDLE; // (P4.7: set 0 bound - the descriptors pushed before are no longer there)
+    } else if (bind == VK_PIPELINE_BIND_POINT_COMPUTE) {
+        desc_layout_cs_ = VK_NULL_HANDLE; // (FRAMEBREAK: a compute set 0 bound - the compute pushes before are gone)
     }
     ++stats_.descriptor_sets;
     return true;

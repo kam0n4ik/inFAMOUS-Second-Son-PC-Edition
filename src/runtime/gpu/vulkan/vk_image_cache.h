@@ -222,6 +222,12 @@ public:
         before_upload_ = hook;
         before_upload_ctx_ = ctx;
     }
+    /// Called after a detile pass pushes its compute descriptors (an upload or a write-back) - those push a different
+    /// descriptor set layout, so they disturb the compute bind point's push descriptors (the executor resets its shadow).
+    void SetComputePush(void (*hook)(void* ctx), void* ctx) {
+        compute_push_ = hook;
+        compute_push_ctx_ = ctx;
+    }
     /// Uploads read video memory where the buffer cache holds the range (the GPU may have written it newer).
     void SetBufferCache(BufferCache* buffers) { buffers_ = buffers; }
     /// Object names, the aliasing log, upload markers (--gpu-native-diag).
@@ -294,6 +300,8 @@ private:
     bool alias_rule_ = true; ///< SSPC_DIAG_ALIAS_RULE=off: a diagnostic control run without the equal-address rule
     void (*before_upload_)(void*) = nullptr;
     void* before_upload_ctx_ = nullptr;
+    void (*compute_push_)(void*) = nullptr;
+    void* compute_push_ctx_ = nullptr;
     GuestBuffers& guest_;
     std::vector<std::unique_ptr<CachedImage>> images_;
     std::multimap<u64, CachedImage*> by_address_;
