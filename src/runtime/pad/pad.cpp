@@ -189,9 +189,6 @@ void Fill(PadData& d, s32 slot, Input::ReadInfo* info = nullptr) {
         if (v.suppress_gamepad_camera) {
             p.rx = p.ry = 128;
         }
-        if (v.suppress_gamepad_left_stick) {
-            p.lx = p.ly = 128; // spray: both sticks aim the can, the character stays put
-        }
         Input::TuneRightStick(p.rx, p.ry, g_tuning); // the camera stick ([Gamepad]; neutral: unchanged)
         buttons |= p.buttons;
         if (Deflection(p.lx, p.ly) > Deflection(lx, ly)) {

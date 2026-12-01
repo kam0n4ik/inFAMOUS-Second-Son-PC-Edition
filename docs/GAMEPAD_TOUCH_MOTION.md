@@ -12,7 +12,8 @@ Physical stick deadzones remain independent and are applied once, before gesture
 | Release View | Release the finger (100 ms after the click ends); re-centre the stick before the next swipe |
 | View + LB | Two-finger press while LB is held; right stick moves both fingers together |
 | L3 + R3 | Toggle spray-can mode on controllers without gyro |
-| Either stick in spray mode | Aim the can; normal camera movement and the character's left stick are suppressed |
+| Right stick in spray mode | Aim the can; the camera stick is suppressed, the left stick still walks |
+| Move the left stick in spray mode | Leave spray at once: virtual motion resets, camera and walking return on the same frame |
 | A in spray mode | Shake, without also sending a jump |
 | RT in spray mode | Spray; the normal trigger reaches the game |
 | RB in spray mode | Re-centre the can (each fresh press inside spray) |
@@ -37,11 +38,15 @@ to use the spray chord. Keyboard/mouse motion controls remain available and use 
   while View stays held ends the two fingers and the click comes back, and pressing it again during the same View
   hold restores them. The click follows the contacts by the same 50 ms. The gesture ends on View release; a
   two-finger use spends the swipe for the rest of that View hold, so it cannot also start a swipe.
-- Spray aims from either stick: per axis the larger deflection of the two wins, and the response is quadratic
-  after a 15 % dead zone (nothing inside it, half deflection is a quarter speed, full deflection stays full speed).
-  Both sticks are hidden from the character while the can is owned; a View swipe during spray suppresses only the
-  camera, so the left stick still walks. RB recentre is an edge: only a fresh press inside spray recentres, RB
-  already held when spray starts recentres once, and a press held across an exit does not carry over.
+- Spray aims from the **right stick only**, with a quadratic radial response: the stick's direction is the turn
+  and its length the speed — 30°/s at full deflection, a quarter of that at half, full speed capped at the unit
+  circle so a diagonal is not faster. There is no extra dead zone in the aim curve: the physical right-stick
+  dead zone was already applied once, upstream. Only the camera stick is suppressed while the can is owned; the
+  left stick is never hidden and never aims. A deliberate left-stick push (more than 25 % of the deadzoned travel)
+  is walking intent: controller-owned spray ends immediately, the virtual sensor resets to rest, and the guest's
+  left and right sticks are back on that same reading. Smaller drift does not exit. RB recentre is an edge: only
+  a fresh press inside spray recentres, RB already held when spray starts recentres once, and a press held across
+  an exit does not carry over.
 - Disconnect, device replacement, focus loss and menu/overlay capture cancel controller gestures and
   controller-owned spray mode. A released chord and centred stick are required before re-arming.
 - While re-arming after a cancel, the modifier that keeps the re-arm alive (View, or the held spray chord) also

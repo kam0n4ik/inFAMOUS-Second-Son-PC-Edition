@@ -251,30 +251,56 @@ void RecenterEdge() {
 }
 
 void Aim() {
-    CHECK(GamepadControls::AimCurve(0.0) == 0.0);
-    CHECK(GamepadControls::AimCurve(0.15) == 0.0); // inside the dead zone: no drift
-    CHECK(GamepadControls::AimCurve(-0.1) == 0.0);
-    CHECK(GamepadControls::AimCurve(1.0) == 1.0); // a full push stays full speed
-    CHECK(std::abs(GamepadControls::AimCurve(0.575) - 0.25) < 1e-12); // half the rest, a quarter of the speed
-    CHECK(std::abs(GamepadControls::AimCurve(-0.575) + 0.25) < 1e-12);
-    CHECK(GamepadControls::AimCurve(0.4) < 0.5 * GamepadControls::AimCurve(0.8)); // quadratic, not linear
+    const double full = GamepadControls::kAimRadiansPerSecond;
+    CHECK(GamepadControls::AimRate(0.0, 0.0) == 0.0);
+    CHECK(std::abs(GamepadControls::AimRate(1.0, 0.0) - full) < 1e-12); // 30 deg/s at full deflection
+    CHECK(std::abs(GamepadControls::AimRate(0.0, -1.0) - full) < 1e-12);
+    CHECK(std::abs(GamepadControls::AimRate(0.5, 0.0) - 0.25 * full) < 1e-12); // half: a quarter speed
+    CHECK(std::abs(GamepadControls::AimRate(0.0, 0.5) - 0.25 * full) < 1e-12);
+    CHECK(GamepadControls::AimRate(0.4, 0.0) < 0.5 * GamepadControls::AimRate(0.8, 0.0)); // quadratic
+    // No extra dead zone: the physical stick dead zone was already applied upstream.
+    CHECK(GamepadControls::AimRate(0.094, 0.0) > 0.0);
+    // Radial: any direction of the same deflection has the same speed, and a diagonal is capped.
+    CHECK(std::abs(GamepadControls::AimRate(0.6, 0.8) - full) < 1e-12);
+    CHECK(std::abs(GamepadControls::AimRate(0.7071, 0.7071) - full) < 1e-4);
 }
 
 void SpraySticks() {
     GamepadControls c;
     auto a = c.Update(Pad(222, 222, 0), true);
-    CHECK(a.suppress_left_stick && a.suppress_right_stick);
-    GamepadSample both = Pad(222, 222, 0);
-    both.lx = 34; both.ly = 200;
-    a = c.Update(both, true); // either stick is the can's: still both neutralised for the guest
-    CHECK(a.suppress_left_stick && a.suppress_right_stick);
+    CHECK(a.suppress_right_stick && !a.exit_motion);
     a = c.Update(Pad(222, 222, 0, true), true); // a View swipe keeps the left stick (walking)
-    CHECK(a.drag && a.suppress_right_stick && !a.suppress_left_stick);
+    CHECK(a.drag && a.suppress_right_stick);
+    // The left stick is walking intent: a deliberate push ends controller-owned spray at once, and
+    // nothing is suppressed on that reading (the camera and the character both get their sticks).
+    GamepadControls d;
+    auto b = d.Update(Pad(128, 128, 0), true);
+    CHECK(!b.exit_motion && b.suppress_right_stick);
+    GamepadSample drift = Pad(128, 128, 0);
+    drift.lx = 140; // 0.094: noise, under the exit threshold
+    b = d.Update(drift, true);
+    CHECK(!b.exit_motion && b.suppress_right_stick);
+    GamepadSample walk = Pad(128, 128, 0);
+    walk.lx = 0; // full left: walking
+    b = d.Update(walk, true);
+    CHECK(b.exit_motion && !b.suppress_right_stick);
+    b = d.Update(walk, false); // the caller holds spray off: the held stick is just walking
+    CHECK(!b.exit_motion && !b.suppress_right_stick);
+    // A simultaneous new toggle edge must not re-enable motion after the walking exit.
+    walk.buttons = B::L3 | B::R3;
+    b = d.Update(walk, true);
+    CHECK(b.exit_motion && !b.toggle_motion && !b.suppress_right_stick);
+    walk.buttons = 0;
+    // A keyboard-owned motion mode is not ended by the controller's left stick.
+    GamepadControls k;
+    k.Update(Pad(128, 128, 0), true, false);
+    b = k.Update(walk, true, false);
+    CHECK(!b.exit_motion && b.suppress_right_stick);
     GamepadControls n; // native sensors are never touched
     GamepadSample native = Pad(222, 222, 0);
     native.emulate_motion = false;
     a = n.Update(native, true);
-    CHECK(!a.suppress_left_stick && !a.suppress_right_stick);
+    CHECK(!a.suppress_right_stick && !a.exit_motion);
 }
 
 void NativePassthrough() {
@@ -297,7 +323,7 @@ int main() {
     RearmSuppression(); RecenterEdge(); Aim(); SpraySticks(); NativePassthrough();
     std::printf("Gamepad controls: neutral, directions, hysteresis, press-hold/cancel, drag latch, "
                 "two fingers (modifier held, released), motion toggle, spray masks, safety rearm, "
-                "re-arm stick suppression, recenter edge, quadratic aim, both sticks in spray, "
+                "re-arm stick suppression, recenter edge, radial quadratic aim, left-stick spray exit, "
                 "native passthrough: %s\n",
                 failures == 0 ? "PASS" : "FAIL");
     return failures == 0 ? 0 : 1;

@@ -15,16 +15,12 @@ void GamepadControls::Cancel() {
     chord_down_ = recenter_down_ = false;
 }
 
-double GamepadControls::AimCurve(double v) {
-    const double a = std::abs(v);
-    if (a <= kAimDeadzone) {
-        return 0.0;
-    }
-    const double t = std::min((a - kAimDeadzone) / (1.0 - kAimDeadzone), 1.0);
-    return v < 0.0 ? -t * t : t * t;
+double GamepadControls::AimRate(double x, double y) {
+    const double t = std::min(std::hypot(x, y), 1.0);
+    return kAimRadiansPerSecond * t * t; // radial: direction from the stick, speed from its length
 }
 
-GamepadActions GamepadControls::Update(const GamepadSample& pad, bool motion_mode) {
+GamepadActions GamepadControls::Update(const GamepadSample& pad, bool motion_mode, bool controller_motion) {
     GamepadActions out;
     const u32 owned = (pad.emulate_touch ? Button::TouchPad | Button::L1 : 0) |
                       (pad.emulate_motion ? Button::Cross | Button::R1 | Button::L3 | Button::R3 : 0);
@@ -91,23 +87,34 @@ GamepadActions GamepadControls::Update(const GamepadSample& pad, bool motion_mod
             out.consumed_buttons |= Button::L1;
         }
     }
+    const bool was_motion = motion_mode;
     out.toggle_motion = pad.emulate_motion && pad.motion_chord && !pad.view && sticks && !chord_down_;
     chord_down_ = sticks;
     if (out.toggle_motion) {
         motion_mode = !motion_mode;
     }
     if (pad.emulate_motion && !pad.view && (motion_mode || (sticks && pad.motion_chord))) {
-        out.consumed_buttons |= Button::L3 | Button::R3;
-        out.suppress_right_stick = true;
-        out.suppress_left_stick = true; // both sticks aim the can; neither moves the character
-        if (motion_mode) {
-            out.shake = (pad.buttons & Button::Cross) != 0;
-            out.recenter = (pad.buttons & Button::R1) != 0 && !recenter_down_;
-            out.consumed_buttons |= Button::Cross | Button::R1;
+        const double lx = axis(pad.lx), ly = axis(pad.ly);
+        if (was_motion && controller_motion && std::hypot(lx, ly) > kSprayExitThreshold) {
+            // Walking intent ends controller-owned spray at once: the right stick is the camera again
+            // on this same reading (nothing is suppressed) and the caller resets the virtual sensor.
+            // The left stick is never taken away from the character.
+            out.exit_motion = true;
+            out.toggle_motion = false; // walking exit wins if L3+R3 also acquired a new edge
+            out.consumed_buttons |= Button::L3 | Button::R3;
+            recenter_down_ = false;
+        } else {
+            out.consumed_buttons |= Button::L3 | Button::R3;
+            out.suppress_right_stick = true;
+            if (motion_mode) {
+                out.shake = (pad.buttons & Button::Cross) != 0;
+                out.recenter = (pad.buttons & Button::R1) != 0 && !recenter_down_;
+                out.consumed_buttons |= Button::Cross | Button::R1;
+            }
+            // Only a press inside spray is latched: entering spray with RB already held recentres once
+            // instead of swallowing the first edge, and holding it across an exit does not carry over.
+            recenter_down_ = motion_mode && (pad.buttons & Button::R1) != 0;
         }
-        // Only a press inside spray is latched: entering spray with RB already held recentres once
-        // instead of swallowing the first edge, and holding it across an exit does not carry over.
-        recenter_down_ = motion_mode && (pad.buttons & Button::R1) != 0;
     } else {
         recenter_down_ = false;
     }

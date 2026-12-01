@@ -574,7 +574,13 @@ PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
         motion_mode_ = gamepad_motion_ = false;
         motion_.Reset();
     }
-    const auto gp = gamepad_controls_.Update(gamepad, motion_mode_);
+    const auto gp = gamepad_controls_.Update(gamepad, motion_mode_, gamepad_motion_);
+    if (gp.exit_motion) {
+        // Walking out of controller-owned spray: no residual virtual pose, and the guest's right
+        // stick is the camera again on this same reading (nothing below suppresses it).
+        motion_mode_ = gamepad_motion_ = false;
+        motion_.Reset();
+    }
     if (gp.toggle_motion) {
         motion_mode_ = !motion_mode_;
         gamepad_motion_ = motion_mode_;
@@ -601,7 +607,10 @@ PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
     // click follows kVirtualClickLeadUs later, is held at least kVirtualClickHoldUs and the finger
     // lingers kVirtualClickTailUs after it. A swipe, two fingers or a lost pad cancel it at once:
     // a cancelled click is not played out into the game.
-    if (gp.drag || gp.two_fingers || !gamepad.connected || !gamepad.focused) {
+    // A device replacement cancels like a disconnect: the old pad's View state is gone, so its
+    // lingering click tail must not keep a contact down for the new device.
+    const bool gp_device_changed = has_last_ && gamepad.device != last_gamepad_.device;
+    if (gp.drag || gp.two_fingers || gp_device_changed || !gamepad.connected || !gamepad.focused) {
         gp_click_ = gp_click_held_ = false;
     }
     // A press that lands a fresh finger: a brand-new press, or one inside the previous tail. The
@@ -638,7 +647,6 @@ PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
     PadState s;
     s.consumed_gamepad_buttons = gp.consumed_buttons;
     s.suppress_gamepad_camera = gp.suppress_right_stick;
-    s.suppress_gamepad_left_stick = gp.suppress_left_stick;
     if (gp_click_button || gp_two_click) {
         s.buttons |= Button::TouchPad;
     }
@@ -729,18 +737,15 @@ PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
         motion_.Turn(-mdx * k, -mdy * k); // mouse right = turn right, mouse up = front up
         if (gamepad.connected && gamepad.focused && gamepad.emulate_motion && !gamepad.view) {
             const auto axis = [](u8 v) { return v >= 128 ? (v - 128) / 127.0 : (v - 128) / 128.0; };
-            // Either stick points the can (the larger deflection per axis, as in the reference
-            // ports) with the quadratic aim curve: slow for tracing a stencil, fast at full tilt.
-            double ax = axis(gamepad.rx), ay = axis(gamepad.ry);
-            const double left_x = axis(gamepad.lx), left_y = axis(gamepad.ly);
-            if (std::abs(left_x) > std::abs(ax)) {
-                ax = left_x;
+            // Right stick only, radial and quadratic: the stick's direction is the turn and its
+            // length the speed (30 deg/s at full deflection, a quarter at half). No extra dead zone:
+            // the physical stick dead zone was already applied. The left stick walks and exits spray.
+            const double x = axis(gamepad.rx), y = axis(gamepad.ry);
+            const double m = std::hypot(x, y);
+            if (m > 1e-9) {
+                const double rate = GamepadControls::AimRate(x, y) * settings_.motion_sensitivity * dt;
+                motion_.Turn(-x / m * rate, -y / m * rate);
             }
-            if (std::abs(left_y) > std::abs(ay)) {
-                ay = left_y;
-            }
-            const double rate = GamepadControls::kMotionRadiansPerSecond * settings_.motion_sensitivity * dt;
-            motion_.Turn(-GamepadControls::AimCurve(ax) * rate, -GamepadControls::AimCurve(ay) * rate);
         }
     } else if (drag_) {
         if (gp.drag) {
@@ -779,7 +784,11 @@ PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
     s.motion = motion_.Step(now_us / 1e6);
 
     if (two_fingers_) {
-        s.buttons |= Button::TouchPad;
+        // The keyboard's own two-finger action is immediate; the controller's two-finger click
+        // follows its contacts by the same lead as the View click (gp_two_click above).
+        if (!gp.two_fingers) {
+            s.buttons |= Button::TouchPad;
+        }
         s.touch_active = true;
         const double dx = gp.two_fingers ? drag_x_ - kTouchWidth / 2.0 : 0.0;
         const double dy = gp.two_fingers ? drag_y_ - kTouchHeight / 2.0 : 0.0;

@@ -64,8 +64,7 @@ struct PadState {
     std::array<Touch, 2> touch{};
     ReadInfo info;
     u32 consumed_gamepad_buttons = 0;
-    bool suppress_gamepad_camera = false;
-    bool suppress_gamepad_left_stick = false; // spray: the sticks aim the can, not the character
+    bool suppress_gamepad_camera = false; // spray: the right stick aims the can, not the camera
 };
 
 class KeyboardMouse {

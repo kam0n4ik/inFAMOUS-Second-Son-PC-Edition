@@ -4936,22 +4936,27 @@ void TestPhysicalSticks(Totals& t, const App::Config& cfg) {
     c.Check("guest focus loss emits zero contacts", data[52] == 0, "");
     host.state.controls.focused = true; read();
     c.Check("guest focus gain cannot restore held swipe/click", data[52] == 0 && (guest_buttons() & Input::Button::TouchPad) == 0, "");
-    // Spray: both sticks aim the can (docs/GAMEPAD_TOUCH_MOTION.md), so the physical left stick in
-    // the player's hand does not move the character while it is being used for aiming.
+    // Spray: the right stick aims the can and the left stick is never taken from the character.
+    // Moving the left stick ends controller-owned spray at once, so the guest's camera (right
+    // stick), its walk (left stick) and its sensors are back on that same reading.
     host.state = {};
     host.state.controls = {.device = 1, .connected = true, .emulate_touch = true, .emulate_motion = true};
+    host.state.rx = 255;
     read(); // released controls rearm
+    c.Check("guest right stick is the camera before spray", data[6] == 255, PadDataLine(data));
     host.state.buttons = Input::Button::L3 | Input::Button::R3;
     read(); // spray on
     host.state.buttons = 0;
-    host.state.lx = 0; host.state.ly = 0;
     read();
-    c.Check("spray neutralises the physical left stick", data[4] == 128 && data[5] == 128, PadDataLine(data));
-    host.state.buttons = Input::Button::L3 | Input::Button::R3;
-    read(); // spray off (the chord was released, so it toggles)
-    host.state.buttons = 0;
+    c.Check("spray gives the right stick to the can", data[6] == 128 && data[7] == 128, PadDataLine(data));
+    host.state.lx = 0; host.state.ly = 0; // walking
     read();
-    c.Check("leaving spray returns the physical left stick", data[4] == 0 && data[5] == 0, PadDataLine(data));
+    c.Check("walking out of spray returns both sticks on the same frame",
+            data[4] == 0 && data[5] == 0 && data[6] == 255, PadDataLine(data));
+    float guest_q[4];
+    std::memcpy(guest_q, data + 12, sizeof(guest_q));
+    c.Check("walking out of spray leaves no virtual pose", std::abs(guest_q[3] - 1.0f) < 1e-6f,
+            PadDataLine(data));
     host.state = {};
     host.state.controls.device = 2; // native sensors: neither emulation capability is enabled
     host.state.buttons = Input::Button::TouchPad;
@@ -5059,19 +5064,37 @@ void TestControllerGestures(Totals& t) {
     for (int i = 0; i < 40; ++i) { s = frame(); }
     c.Check("spray reaches sideways pose", s.motion.active && std::abs(s.motion.acceleration.x) > .9f &&
                 s.suppress_gamepad_camera, "");
-    const auto pose = s.motion.orientation;
-    p.rx = 255; for (int i = 0; i < 20; ++i) { s = frame(); }
-    c.Check("right stick aims virtual sensor", std::abs(s.motion.orientation.y - pose.y) > .01f, "");
-    // Either stick aims the can, and a push inside the aim dead zone does not drift it.
-    p.rx = 128; p.ly = 255;
-    const float aimed = s.motion.orientation.y;
-    for (int i = 0; i < 20; ++i) { s = frame(); }
-    c.Check("left stick aims the virtual sensor too", std::abs(s.motion.orientation.y - aimed) > .01f, "");
-    p.ly = 128; p.rx = 140; // 0.094: inside kAimDeadzone
-    const float still = s.motion.orientation.y;
-    for (int i = 0; i < 20; ++i) { s = frame(); }
-    c.Check("a stick inside the aim dead zone does not drift the can",
-            std::abs(s.motion.orientation.y - still) < 1e-3f, "");
+    const auto angle_between = [](const Input::Quat& a, const Input::Quat& b) {
+        const double dot = double(a.x) * b.x + double(a.y) * b.y + double(a.z) * b.z + double(a.w) * b.w;
+        return 2.0 * std::acos(std::clamp(std::abs(dot), 0.0, 1.0));
+    };
+    // Right stick only, radial and quadratic: 30 deg/s at full deflection, a quarter of it at half.
+    // The left stick is walking intent and ends controller-owned spray instead of aiming.
+    const auto aim_start = s.motion.orientation;
+    p.rx = 255;
+    for (int i = 0; i < 100; ++i) { s = frame(); } // one second of real time
+    const double full_angle = angle_between(aim_start, s.motion.orientation);
+    c.Check("right stick aims the can at 30 degrees per second",
+            std::abs(full_angle - .5235987756) < .02, fmt::format("angle={}", full_angle));
+    p.rx = 128; s = frame();
+    const auto half_start = s.motion.orientation;
+    p.rx = 192; // 0.504: half deflection
+    for (int i = 0; i < 100; ++i) { s = frame(); }
+    const double half_angle = angle_between(half_start, s.motion.orientation);
+    c.Check("half deflection is a quarter speed (quadratic radial aim)",
+            half_angle > .10 && half_angle < .16, fmt::format("angle={}", half_angle));
+    p.rx = 200; p.lx = 140; s = frame(); // 0.094: noise, not walking
+    c.Check("a small left-stick drift stays in spray", s.motion.active && s.suppress_gamepad_camera, "");
+    p.lx = 255; s = frame();
+    c.Check("walking exits controller spray and returns the camera at once",
+            !s.motion.active && !s.suppress_gamepad_camera && !s.info.motion_mode, "");
+    p.lx = 128; s = frame();
+    c.Check("releasing the left stick does not re-enter spray",
+            !s.motion.active && !s.suppress_gamepad_camera, "");
+    p.rx = 128;
+    p.buttons = Input::Button::L3 | Input::Button::R3; s = frame(); p.buttons = 0; // spray back on
+    for (int i = 0; i < 40; ++i) { s = frame(); }
+    c.Check("spray can be entered again after walking out", s.motion.active && s.suppress_gamepad_camera, "");
     p.rx = 128; p.buttons = Input::Button::Cross; s = frame();
     c.Check("shake consumes jump", (s.consumed_gamepad_buttons & Input::Button::Cross) != 0 && s.motion.active, "");
     p.buttons = Input::Button::R1; s = frame(); p.buttons = 0;
