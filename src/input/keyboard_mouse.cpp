@@ -127,6 +127,9 @@ bool KeyboardMouse::WindowHasFocus() const {
 }
 
 void KeyboardMouse::SetMenuOpen(bool open) {
+    if (open) {
+        SuspendGamepad();
+    }
     bool capture = false;
     {
         std::scoped_lock lock{mutex_};
@@ -149,6 +152,9 @@ void KeyboardMouse::SetMenuOpen(bool open) {
 }
 
 void KeyboardMouse::SetGameMenuOpen(bool open) {
+    if (open) {
+        SuspendGamepad();
+    }
     bool capture = false;
     {
         std::scoped_lock lock{mutex_};
@@ -391,6 +397,7 @@ KeyboardMouse::EventResult KeyboardMouse::OnEvent(const SDL_Event& e) {
                 // even when G was not pressed again (the character never walks while spraying).
                 if (toggle || (motion_mode_ && (actions & kMove) != 0)) {
                     motion_mode_ = !motion_mode_;
+                    gamepad_motion_ = false;
                     motion_.SetSideways(motion_mode_, settings_.sideways_right_up);
                     mouse_dx_ = mouse_dy_ = 0.0;
                     SSPC_LOG(Input, Info, "motion mode {} (controller {}){}", motion_mode_ ? "on" : "off",
@@ -553,15 +560,30 @@ KeyboardMouse::EventResult KeyboardMouse::OnEvent(const SDL_Event& e) {
     return result;
 }
 
-PadState KeyboardMouse::Read(u64 now_us) {
+PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
     std::scoped_lock lock{mutex_};
-    if (has_last_ && now_us >= last_read_us_ && now_us - last_read_us_ < kMinReadIntervalUs) {
+    if (has_last_ && gamepad == last_gamepad_ && now_us >= last_read_us_ && now_us - last_read_us_ < kMinReadIntervalUs) {
         PadState again = last_;
         again.info.repeated = true;
         return again;
     }
     const double dt =
         has_last_ ? std::clamp((now_us - last_read_us_) / 1e6, 0.002, 0.1) : 1.0 / 60.0;
+    if (gamepad_motion_ && (!gamepad.connected || !gamepad.focused || !gamepad.emulate_motion ||
+                           gamepad.device != last_gamepad_.device)) {
+        motion_mode_ = gamepad_motion_ = false;
+        motion_.Reset();
+    }
+    const auto gp = gamepad_controls_.Update(gamepad, motion_mode_);
+    if (gp.toggle_motion) {
+        motion_mode_ = !motion_mode_;
+        gamepad_motion_ = motion_mode_;
+        motion_.SetSideways(motion_mode_, settings_.sideways_right_up);
+        mouse_dx_ = mouse_dy_ = 0;
+    }
+    if (gp.recenter) {
+        motion_.Recenter();
+    }
     // Wheel notches since the previous reading press their actions for this reading only.
     wheel_latched_ = wheel_pending_;
     wheel_pending_ = 0;
@@ -576,6 +598,11 @@ PadState KeyboardMouse::Read(u64 now_us) {
     }
 
     PadState s;
+    s.consumed_gamepad_buttons = gp.consumed_buttons;
+    s.suppress_gamepad_camera = gp.suppress_right_stick;
+    if (gp.press || gp.two_fingers) {
+        s.buttons |= Button::TouchPad;
+    }
     for (const auto& b : kButtons) {
         if (Pressed(b.action)) {
             s.buttons |= b.bit;
@@ -614,33 +641,61 @@ PadState KeyboardMouse::Read(u64 now_us) {
 
     // Touch pad: a held TouchDrag puts a finger down at the centre and the mouse drags it; the
     // TouchPad button touches the centre while held (a real click presses a finger on the pad).
-    const bool drag = Pressed(Action::TouchDrag);
+    const bool drag = Pressed(Action::TouchDrag) || gp.drag;
+    const bool starting_drag = drag && !drag_;
+    if (gp.drag && starting_drag) {
+        gamepad_swipe_start_us_ = now_us;
+    }
     if (drag && !drag_) {
-        drag_x_ = kTouchWidth / 2.0;
-        drag_y_ = kTouchHeight / 2.0;
-        finger_id_ = NextTouchId();
+        drag_x_ = kTouchWidth / 2.0 - gp.swipe_x * GamepadControls::kSwipeWidth / 2.0;
+        drag_y_ = kTouchHeight / 2.0 - gp.swipe_y * GamepadControls::kSwipeHeight / 2.0;
+        finger_id_ = NextTouchId(); // a swipe releases the click contact and starts a fresh gesture
     }
     drag_ = drag;
-    const bool tap = Pressed(Action::TouchPad);
+    const bool tap = Pressed(Action::TouchPad) || gp.press;
     if (tap && !tap_ && !drag_) {
         finger_id_ = NextTouchId();
     }
     tap_ = tap;
     // TouchTwoFingers: two fingers and the click while held - the game's "two-finger click" (logical 0x20000:
     // absorbing with two fingers, pushing a car; docs/PHASE4_PC_INPUT_UI_RESEARCH.md §4.1).
-    const bool two = Pressed(Action::TouchTwoFingers);
+    const bool two = Pressed(Action::TouchTwoFingers) || gp.two_fingers;
     if (two && !two_fingers_) {
         two_finger_ids_[0] = NextTouchId();
         two_finger_ids_[1] = NextTouchId();
+        if (gp.two_fingers) {
+            drag_x_ = kTouchWidth / 2.0;
+            drag_y_ = kTouchHeight / 2.0;
+        }
     }
     two_fingers_ = two;
 
-    if (motion_mode_) {
+    if (gp.two_fingers) {
+        const auto axis = [](u8 v) { return v >= 128 ? (v - 128) / 127.0 : (v - 128) / 128.0; };
+        const double x = axis(gamepad.rx), y = axis(gamepad.ry);
+        if (std::hypot(x, y) > GamepadControls::kSwipeOff) {
+            // Same two contacts, moved together; bounded so neither ever leaves the guest pad.
+            drag_x_ = std::clamp(drag_x_ + x * 1200.0 * dt, kTouchWidth / 2.0 - 400.0, kTouchWidth / 2.0 + 400.0);
+            drag_y_ = std::clamp(drag_y_ + y * 1200.0 * dt, kTouchHeight / 2.0 - 400.0, kTouchHeight / 2.0 + 400.0);
+        }
+    } else if (motion_mode_ && !gp.drag) {
         const double k = kMotionRadiansPerCount * settings_.motion_sensitivity;
         motion_.Turn(-mdx * k, -mdy * k); // mouse right = turn right, mouse up = front up
+        if (gamepad.connected && gamepad.focused && gamepad.emulate_motion && !gamepad.view) {
+            const auto axis = [](u8 v) { return v >= 128 ? (v - 128) / 127.0 : (v - 128) / 128.0; };
+            const double rate = GamepadControls::kMotionRadiansPerSecond * settings_.motion_sensitivity * dt;
+            motion_.Turn(-axis(gamepad.rx) * rate, -axis(gamepad.ry) * rate);
+        }
     } else if (drag_) {
-        drag_x_ = std::clamp(drag_x_ + mdx * kTouchUnitsPerCount, 0.0, kTouchWidth - 1.0);
-        drag_y_ = std::clamp(drag_y_ + mdy * kTouchUnitsPerCount, 0.0, kTouchHeight - 1.0);
+        if (gp.drag) {
+            const double elapsed = now_us >= gamepad_swipe_start_us_ ? (now_us - gamepad_swipe_start_us_) / 1e6 : 0.0;
+            const double progress = std::clamp(elapsed / GamepadControls::kSwipeSeconds, 0.0, 1.0);
+            drag_x_ = kTouchWidth / 2.0 + gp.swipe_x * (progress - .5) * GamepadControls::kSwipeWidth;
+            drag_y_ = kTouchHeight / 2.0 + gp.swipe_y * (progress - .5) * GamepadControls::kSwipeHeight;
+        } else {
+            drag_x_ = std::clamp(drag_x_ + mdx * kTouchUnitsPerCount, 0.0, kTouchWidth - 1.0);
+            drag_y_ = std::clamp(drag_y_ + mdy * kTouchUnitsPerCount, 0.0, kTouchHeight - 1.0);
+        }
     } else if (const u64 marked = camera_direct_us_.load(std::memory_order_relaxed);
                marked != 0 && SteadyMicroseconds() - marked < kDirectCameraHoldUs) {
         // the camera takes the counts as angles (TakeCameraCounts): the stick stays at rest
@@ -664,14 +719,16 @@ PadState KeyboardMouse::Read(u64 now_us) {
         s.ry = Axis(sy);
     }
 
-    motion_.SetShake(Pressed(Action::Shake));
+    motion_.SetShake(Pressed(Action::Shake) || gp.shake);
     s.motion = motion_.Step(now_us / 1e6);
 
     if (two_fingers_) {
         s.buttons |= Button::TouchPad;
         s.touch_active = true;
-        s.touch[0] = {true, kTwoFingersLeftX, kTouchHeight / 2, two_finger_ids_[0]};
-        s.touch[1] = {true, kTwoFingersRightX, kTouchHeight / 2, two_finger_ids_[1]};
+        const double dx = gp.two_fingers ? drag_x_ - kTouchWidth / 2.0 : 0.0;
+        const double dy = gp.two_fingers ? drag_y_ - kTouchHeight / 2.0 : 0.0;
+        s.touch[0] = {true, static_cast<u16>(kTwoFingersLeftX + dx), static_cast<u16>(kTouchHeight / 2 + dy), two_finger_ids_[0]};
+        s.touch[1] = {true, static_cast<u16>(kTwoFingersRightX + dx), static_cast<u16>(kTouchHeight / 2 + dy), two_finger_ids_[1]};
     } else if (drag_) {
         s.touch_active = true;
         s.touch[0] = {true, static_cast<u16>(drag_x_), static_cast<u16>(drag_y_), finger_id_};
@@ -697,15 +754,29 @@ PadState KeyboardMouse::Read(u64 now_us) {
         SSPC_LOG(Input, Info, "keyboard/mouse buttons:{} (now 0x{:x})", change, s.buttons);
     }
     last_ = s;
+    last_gamepad_ = gamepad;
     last_read_us_ = now_us;
     has_last_ = true;
     return s;
+}
+
+void KeyboardMouse::SuspendGamepad() {
+    std::scoped_lock lock{mutex_};
+    gamepad_controls_.Cancel();
+    has_last_ = false;
+    if (gamepad_motion_) {
+        motion_mode_ = gamepad_motion_ = false;
+        motion_.Reset();
+    }
 }
 
 void KeyboardMouse::ResetOrientation() {
     std::scoped_lock lock{mutex_};
     motion_.Reset();
     motion_mode_ = false;
+    gamepad_motion_ = false;
+    gamepad_controls_.Cancel();
+    has_last_ = false;
 }
 
 void KeyboardMouse::TakeCameraCounts(double& dx, double& dy) {

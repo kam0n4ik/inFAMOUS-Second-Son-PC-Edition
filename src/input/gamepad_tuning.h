@@ -14,6 +14,7 @@ struct GamepadTuning {
     u32 vibration_percent = 100; // 0 = off
     double left_deadzone = 0.15;  // radial fraction, 0..0.5
     double right_deadzone = 0.10;
+    bool motion_chord = true; // optional L3+R3 settings shortcut takes precedence over spray mode
 
     bool NeutralStick() const {
         return camera_sensitivity == 1.0 && !invert_camera_x && !invert_camera_y;

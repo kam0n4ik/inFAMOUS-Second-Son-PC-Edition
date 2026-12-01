@@ -65,6 +65,11 @@ void VirtualMotion::SetShake(bool on) {
     shake_ = on;
 }
 
+void VirtualMotion::Recenter() {
+    yaw_ = pitch_ = 0.0;
+    last_time_ = -1.0; // the discontinuous reference change is not physical angular velocity
+}
+
 void VirtualMotion::Reset() {
     yaw_ = pitch_ = roll_ = 0.0;
     target_roll_ = 0.0;

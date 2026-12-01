@@ -9,6 +9,7 @@
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_joystick.h>
+#include <atomic>
 
 #include "app/config.h"
 #include "base/log.h"
@@ -27,6 +28,8 @@
 namespace SecondSon::Bridge {
 
 namespace {
+
+std::atomic<bool> g_input_focused{true};
 
 ::Input::GameController* Controller(s32 slot) {
     return (*Common::Singleton<::Input::GameControllers>::Instance())[static_cast<size_t>(slot)];
@@ -62,6 +65,12 @@ public:
             out.ly = Input::EncodePhysicalStickAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY));
             out.rx = Input::EncodePhysicalStickAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX));
             out.ry = Input::EncodePhysicalStickAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY));
+            out.controls.device = SDL_GetGamepadID(pad);
+            out.controls.connected = true;
+            out.controls.focused = g_input_focused.load(std::memory_order_relaxed);
+            out.controls.emulate_touch = SDL_GetNumGamepadTouchpads(pad) == 0;
+            out.controls.emulate_motion = !SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO);
+            out.controls.view = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK);
         }
         SDL_UnlockJoysticks();
         if (!connected) {
@@ -111,6 +120,9 @@ public:
 };
 
 bool InterceptWindowEvent(const SDL_Event& event) {
+    if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+        g_input_focused.store(event.type == SDL_EVENT_WINDOW_FOCUS_GAINED, std::memory_order_relaxed);
+    }
     // SecondSonPC's settings menu first (F1, its controller button; everything while it is open).
     switch (Ui::Menu().OnEvent(event)) {
     case Ui::EventRoute::Consumed:
@@ -139,6 +151,8 @@ void StartControllers() {
 
 void InstallNativeInput(const App::Config& cfg, SDL_Window* window, bool test_mode) {
     static PadHostImpl host;
+    g_input_focused.store(test_mode || window == nullptr || (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0,
+                          std::memory_order_relaxed);
     Pad::SetHost(&host);
     Pad::SetInputLog(cfg.input_log);
     Input::Player1().Configure(cfg.input);

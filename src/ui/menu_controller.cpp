@@ -303,7 +303,8 @@ Input::GamepadTuning Tuning(const App::Config& c) {
             .invert_camera_y = c.pc.invert_camera_y,
             .vibration_percent = c.pc.vibration,
             .left_deadzone = c.pc.left_deadzone / 100.0,
-            .right_deadzone = c.pc.right_deadzone / 100.0};
+            .right_deadzone = c.pc.right_deadzone / 100.0,
+            .motion_chord = c.pc.menu_button != "l3r3"};
 }
 
 /// The window's mode, size and display as the settings say (main thread).

@@ -10,6 +10,7 @@
 
 #include "base/abi.h"
 #include "input/gamepad_tuning.h"
+#include "input/gamepad_controls.h"
 #include "input/motion.h"
 
 namespace SecondSon::Runtime {
@@ -37,6 +38,7 @@ struct PhysicalState {
     std::array<Touch, 2> touch{};
     u32 time_since_touch = 0; // us the touch pad has been held
     u8 connected_count = 0;
+    Input::GamepadSample controls; // SDL capabilities, device identity, focus and raw View state
 };
 
 /// What the native libScePad needs from the bridge (real controllers, clock, overlay).

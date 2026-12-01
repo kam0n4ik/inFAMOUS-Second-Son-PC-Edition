@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "base/abi.h"
+#include "input/gamepad_controls.h"
 #include "input/motion.h"
 #include "input/settings.h"
 
@@ -62,6 +63,8 @@ struct PadState {
     bool touch_active = false; // a virtual finger is on the touch pad: it wins over a real one
     std::array<Touch, 2> touch{};
     ReadInfo info;
+    u32 consumed_gamepad_buttons = 0;
+    bool suppress_gamepad_camera = false;
 };
 
 class KeyboardMouse {
@@ -111,7 +114,9 @@ public:
     /// Main thread: every SDL event of the game window.
     EventResult OnEvent(const SDL_Event& event);
     /// Game thread: the controller now; mouse movement since the previous read is used up.
-    PadState Read(u64 now_us);
+    PadState Read(u64 now_us, const GamepadSample& gamepad = {});
+    /// Cancel controller-generated gestures on menu/overlay capture; held chords must be released to rearm.
+    void SuspendGamepad();
     /// scePadOpen: the motion pose returns to rest.
     void ResetOrientation();
 
@@ -176,6 +181,10 @@ private:
 
     bool motion_mode_ = false;
     VirtualMotion motion_;
+    GamepadControls gamepad_controls_;
+    GamepadSample last_gamepad_;
+    bool gamepad_motion_ = false; // only controller-owned spray mode ends on controller loss
+    u64 gamepad_swipe_start_us_ = 0;
 
     bool drag_ = false;
     bool tap_ = false;

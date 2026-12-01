@@ -472,9 +472,13 @@ QList<SettingDef> Build() {
         d.min = 0; d.max = 50; d.step = 1; d.unit = QStringLiteral("%");
         d.builtinDefault = qint64(15);
         Help(d, "Радиальная мёртвая зона физического стика движения. Увеличьте при дрейфе; 0 % — выключена. "
-                "Клавиатура и мышь не затрагиваются.",
+                "Клавиатура и мышь не затрагиваются. Xbox: View — нажать/держать панель, View + правый стик — свайп; "
+                "держите View для удержания панели при атаке. View + LB — два пальца. L3 + R3 — баллончик, "
+                "правый стик — прицел, A — встряхнуть, RT — краска, RB — центр. Родные сенсоры сохраняются.",
              "Radial deadzone of the physical movement stick. Increase for drift; 0 % disables it. "
-             "Keyboard and mouse are unaffected.");
+             "Keyboard and mouse are unaffected. Xbox: View presses/holds the pad; View + right stick swipes. "
+             "Keep View held to hold a panel while attacking. View + LB: two fingers. L3 + R3: spray mode; "
+             "right stick: aim, A: shake, RT: spray, RB: recenter. Native touchpad/gyro are preserved.");
         v << d;
         auto r = Def("gamepad.rightDeadzone", "Gamepad", "rightDeadzone", S::Game, T::Int,
                      "Мёртвая зона правого стика", "Right stick deadzone");

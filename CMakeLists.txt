@@ -329,6 +329,7 @@ set(SSPC_PC_SETTINGS_SOURCES
     src/input/binding_rules.cpp
     src/input/device_tracker.cpp
     src/input/gamepad_tuning.cpp
+    src/input/gamepad_controls.cpp
     src/settings/experiments.cpp
     src/settings/registry.cpp
     src/settings/settings_checks.cpp

@@ -21,4 +21,11 @@ logs\                  SecondSonPC.log - attach it to a bug report
 PC settings: in the launcher, or in the game: Esc (Options) -> Settings -> "Additional settings".
 Experiments: the last page of that window turns every switch of play.cmd and every experiment on or off;
              a change applies from the next start, "Reset this page" goes back to the launcher's values.
+Xbox / controllers without a touchpad: View presses/holds the pad; View + right stick swipes (four directions).
+Keep View held to hold a lifted panel/core while attacking; the stick may return to centre. Release View to let go.
+View + LB is the two-finger press. A swipe does not return to power absorption until View has been released.
+Without a gyro: L3 + R3 toggles spray mode; right stick aims, A shakes, RT sprays, RB recentres.
+L3 + R3 again exits. Set the optional settings-menu shortcut to off/Guide if it was assigned to L3 + R3.
+Focus loss, disconnect and menus cancel synthetic gestures; release the chord and centre the stick to rearm.
+Native PlayStation touchpad/gyro and keyboard/mouse remain available. No game assets are modified.
 Requirements, known issues, benchmarks: README.md on the project page.
