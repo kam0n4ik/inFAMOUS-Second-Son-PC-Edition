@@ -7,6 +7,8 @@
 //    the native libScePad reads them through Pad::Host until SecondSonPC has its own controller
 //    backend (Phase 3).
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_joystick.h>
 
 #include "app/config.h"
 #include "base/log.h"
@@ -49,10 +51,22 @@ public:
         using ::Input::Axis;
         const auto axis = [&s](Axis a) { return static_cast<u8>(s.axes[static_cast<int>(a)]); };
         out.buttons = static_cast<u32>(s.buttonsState);
-        out.lx = axis(Axis::LeftX);
-        out.ly = axis(Axis::LeftY);
-        out.rx = axis(Axis::RightX);
-        out.ry = axis(Axis::RightY);
+        // The bridge's event axes already have a per-axis deadzone/rescale. Sample only the
+        // physical sticks directly so our configurable radial deadzone is applied exactly once.
+        // SDL permits these reads from any thread; lock the joystick list across hot-unplug.
+        SDL_LockJoysticks();
+        auto* pad = c->m_sdl_gamepad;
+        const bool connected = pad != nullptr && SDL_GamepadConnected(pad);
+        if (connected) {
+            out.lx = Input::EncodePhysicalStickAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX));
+            out.ly = Input::EncodePhysicalStickAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY));
+            out.rx = Input::EncodePhysicalStickAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX));
+            out.ry = Input::EncodePhysicalStickAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY));
+        }
+        SDL_UnlockJoysticks();
+        if (!connected) {
+            return false;
+        }
         out.l2 = axis(Axis::TriggerLeft);
         out.r2 = axis(Axis::TriggerRight);
         out.acceleration = {static_cast<float>(s.acceleration.x * 0.098),

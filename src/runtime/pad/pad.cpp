@@ -167,6 +167,8 @@ void Fill(PadData& d, s32 slot, Input::ReadInfo* info = nullptr) {
     u32 buttons = v.buttons;
     u8 lx = v.lx, ly = v.ly, rx = v.rx, ry = v.ry, l2 = v.l2, r2 = v.r2;
     if (physical) {
+        Input::ApplyStickDeadzone(p.lx, p.ly, g_tuning.left_deadzone);
+        Input::ApplyStickDeadzone(p.rx, p.ry, g_tuning.right_deadzone);
         Input::TuneRightStick(p.rx, p.ry, g_tuning); // the camera stick ([Gamepad]; neutral: unchanged)
         buttons |= p.buttons;
         if (Deflection(p.lx, p.ly) > Deflection(lx, ly)) {

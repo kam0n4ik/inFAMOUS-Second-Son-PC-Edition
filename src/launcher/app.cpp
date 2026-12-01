@@ -126,8 +126,9 @@ const std::vector<std::string_view> kSectionIds[kSecCount] = {
     {"graphics.motionBlur", "graphics.motionBlurStrength", "graphics.smokeQuality", "graphics.particleResolution",
      "graphics.rainShadows"},
     {"input.mouseSensitivity", "input.invertY", "input.mouseDeadzone", "input.captureMouse", "input.motionSensitivity",
-     "input.sideways", "gamepad.vibration", "gamepad.cameraSensitivity", "gamepad.invertCameraX",
-     "gamepad.invertCameraY", "interface.prompts", "game.enterButton", "gamepad.menuButton"},
+     "input.sideways", "gamepad.leftDeadzone", "gamepad.rightDeadzone", "gamepad.vibration",
+     "gamepad.cameraSensitivity", "gamepad.invertCameraX", "gamepad.invertCameraY", "interface.prompts",
+     "game.enterButton", "gamepad.menuButton"},
     {"audio.volume", "audio.device"},
     {"shaders.predictAll", "shaders.precompile", "shaders.showProgress", "shaders.maxSize", "shaders.threads",
      "game.language"},
@@ -1678,6 +1679,14 @@ struct LauncherApp::Impl {
                         : fmt::format("Поддерживаются <b>DualShock 4</b> и другие контроллеры через SDL. Статус: "
                                       "подключён <b>{}</b>.",
                                       sys.controller)));
+                g.items.push_back(RangeRow("gamepad.leftDeadzone", "Мёртвая зона левого стика",
+                                           "Увеличьте, если персонаж движется при отпущенном стике. Только физический "
+                                           "контроллер; 0 — выключена.", 0, 50, 1,
+                                           [](double v) { return fmt::format("{:.0f} %", v); }));
+                g.items.push_back(RangeRow("gamepad.rightDeadzone", "Мёртвая зона правого стика",
+                                           "Увеличьте, если камера движется при отпущенном стике. До чувствительности и "
+                                           "инверсии; 0 — выключена.", 0, 50, 1,
+                                           [](double v) { return fmt::format("{:.0f} %", v); }));
                 g.items.push_back(RangeRow("gamepad.vibration", "Вибрация",
                                            "Сила вибрации относительно запроса игры; 0 — выключена.", 0, 100, 10,
                                            [](double v) { return v == 0 ? std::string("Выкл.") : fmt::format("{:.0f} %", v); }));

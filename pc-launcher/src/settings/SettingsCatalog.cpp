@@ -464,6 +464,30 @@ QList<SettingDef> Build() {
         v << d;
     }
 
+    // Physical controller settings use the runtime's integer percentage keys.
+    {
+        auto d = Def("gamepad.leftDeadzone", "Gamepad", "leftDeadzone", S::Game, T::Int,
+                     "Мёртвая зона левого стика", "Left stick deadzone");
+        d.groupRu = QStringLiteral("Контроллер"); d.groupEn = QStringLiteral("Controller");
+        d.min = 0; d.max = 50; d.step = 1; d.unit = QStringLiteral("%");
+        d.builtinDefault = qint64(15);
+        Help(d, "Радиальная мёртвая зона физического стика движения. Увеличьте при дрейфе; 0 % — выключена. "
+                "Клавиатура и мышь не затрагиваются.",
+             "Radial deadzone of the physical movement stick. Increase for drift; 0 % disables it. "
+             "Keyboard and mouse are unaffected.");
+        v << d;
+        auto r = Def("gamepad.rightDeadzone", "Gamepad", "rightDeadzone", S::Game, T::Int,
+                     "Мёртвая зона правого стика", "Right stick deadzone");
+        r.groupRu = d.groupRu; r.groupEn = d.groupEn;
+        r.min = 0; r.max = 50; r.step = 1; r.unit = QStringLiteral("%");
+        r.builtinDefault = qint64(10);
+        Help(r, "Радиальная мёртвая зона физического стика камеры, до чувствительности и инверсии. "
+                "Увеличьте при дрейфе; 0 % — выключена. Клавиатура и мышь не затрагиваются.",
+             "Radial deadzone of the physical camera stick, before sensitivity and inversion. "
+             "Increase for drift; 0 % disables it. Keyboard and mouse are unaffected.");
+        v << r;
+    }
+
     // ------------------------------------------------------------------ Experiments (experiments.cpp): applied at start
     const QString gCpRu = QStringLiteral("Обработчик команд и потоки"), gCpEn = QStringLiteral("Command processor and threads");
     const QString gPipeRu = QStringLiteral("Конвейеры и память"), gPipeEn = QStringLiteral("Pipelines and memory");
