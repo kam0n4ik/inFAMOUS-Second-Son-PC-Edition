@@ -122,7 +122,7 @@ const std::vector<std::string_view> kSectionIds[kSecCount] = {
     {"upscaling.upscaler", "upscaling.quality", "upscaling.sharpness", "graphics.renderScale",
      "upscaling.frameGeneration", "upscaling.frameGenMultiplier", "upscaling.reflex", "graphics.fov",
      "graphics.reflectionQuality", "graphics.anisotropy", "graphics.antiAliasing", "graphics.shadowQuality",
-     "graphics.textureQuality"},
+     "graphics.textureQuality", "graphics.drawDistance"},
     {"graphics.motionBlur", "graphics.motionBlurStrength", "graphics.smokeQuality", "graphics.particleResolution",
      "graphics.rainShadows"},
     {"input.mouseSensitivity", "input.invertY", "input.mouseDeadzone", "input.captureMouse", "input.motionSensitivity",
@@ -1363,6 +1363,10 @@ struct LauncherApp::Impl {
                                        "Относительно собственного поля зрения игры; при прицеливании и беге оно "
                                        "меняется как обычно. В кат-сценах — своё.",
                                        80, 130, 5, [](double v) { return fmt::format("{:.0f} %", v); }));
+            g.items.push_back(SelectRow("graphics.drawDistance", "Дальность прорисовки",
+                                        "Масштабирует таблицу дальностей LOD игры при запуске. «Близкая» (60 %) раньше "
+                                        "упрощает геометрию, «Дальняя» (150 %) дольше удерживает детализацию. Со "
+                                        "следующего запуска."));
             gs.push_back(std::move(g));
         }
         {

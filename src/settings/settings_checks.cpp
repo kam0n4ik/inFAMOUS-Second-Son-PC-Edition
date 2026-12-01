@@ -18,6 +18,7 @@
 
 #include "app/config.h"
 #include "engine/render/display_plan.h"
+#include "engine/render/draw_distance.h"
 #include "input/binding_rules.h"
 #include "input/device_tracker.h"
 #include "input/gamepad_tuning.h"
@@ -905,7 +906,7 @@ void MenuChecks(const CheckFn& check, const fs::path& dir) {
     const auto graphics = menu.ListedIds();
     check(g, "Graphics: not implemented settings and the bridge's presenter rows are not listed",
           contains(graphics, "graphics.renderScale") && !contains(graphics, "graphics.effects") &&
-              contains(graphics, "graphics.textureQuality") &&
+              contains(graphics, "graphics.textureQuality") && contains(graphics, "graphics.drawDistance") &&
               !contains(graphics, "graphics.fsr") && !contains(graphics, "upscaling.output") &&
               !contains(graphics, "upscaling.frameGenMultiplier") && contains(graphics, "graphics.smokeQuality") &&
               contains(graphics, "info.render") && contains(graphics, "graphics.motionBlur") &&
@@ -1429,6 +1430,126 @@ void ShadowQualityChecks(const CheckFn& check, const fs::path& dir) {
           fmt::format("{} keys", on_disk.size()));
 }
 
+// [Graphics] drawDistance (static LOD distance table scaling, from the next start; draw_distance.h)
+void DrawDistanceChecks(const CheckFn& check, const fs::path& dir) {
+    const auto g = "Settings.drawDistance";
+    const auto defaults = TestConfig();
+    const Desc* dd = Find("graphics.drawDistance");
+    check(g, "draw distance exists, a [Graphics] choice from the next start, on either backend",
+          dd && dd->apply == Apply::Restart && dd->type == Type::Choice && dd->table == "Graphics" &&
+              dd->key == "drawDistance" && dd->category == Category::Graphics && dd->needs == 0,
+          "");
+    if (!dd) {
+        return;
+    }
+    check(g, "levels: short, original, long",
+          dd->choices.size() == 3 && dd->choices[0].value == "short" && dd->choices[1].value == "original" &&
+              dd->choices[2].value == "long",
+          "");
+    Service s;
+    const auto file = dir / "draw_distance.toml";
+    std::error_code ec;
+    fs::remove(file, ec);
+    s.Init(defaults, {}, defaults, file, Capability::Window | Capability::LiveVolume);
+    check(g, "default: the game's own (original)",
+          std::get<std::string>(s.Get(*dd)) == "original" && defaults.pc.draw_distance == "original" &&
+              !s.IsOverridden(*dd),
+          "");
+    check(g, "short and long accepted, unknown value refused",
+          s.Set(*dd, Value{std::string("short")}) == SetResult::Ok && s.Current().pc.draw_distance == "short" &&
+              s.Set(*dd, Value{std::string("long")}) == SetResult::Ok && s.Current().pc.draw_distance == "long" &&
+              s.Set(*dd, Value{std::string("ultra")}) == SetResult::Invalid,
+          s.Current().pc.draw_distance);
+    const bool flushed = s.Flush(5000);
+    Overrides on_disk;
+    const auto rep = LoadUserFile(file, on_disk);
+    auto restarted = defaults;
+    ApplyOverrides(restarted, on_disk);
+    check(g, "saved and restored at the next start",
+          flushed && rep.status == LoadReport::Status::Loaded && restarted.pc.draw_distance == "long",
+          fmt::format("{} keys", on_disk.size()));
+
+    using namespace Engine::Render::DrawDistance;
+    check(g, "scale factors: short 0.6, original 1.0, long 1.5, unknown rejected",
+          ScaleForLevel("short") == 0.6f && ScaleForLevel("original") == 1.0f &&
+              ScaleForLevel("long") == 1.5f && !ScaleForLevel("ultra").has_value(),
+          "");
+
+    const auto make_table = [] {
+        std::array<u8, kLodTableBytes> buf{};
+        for (size_t i = 0; i < buf.size(); ++i) {
+            buf[i] = static_cast<u8>((i * 37u + 13u) & 0xffu);
+        }
+        for (size_t row = 0; row < kLodRowCount; ++row) {
+            const float v = kOriginalLodFactors[row];
+            std::memcpy(buf.data() + row * kLodRowStride, &v, sizeof(float));
+        }
+        return buf;
+    };
+    const auto check_scaled = [](const std::array<u8, kLodTableBytes>& before,
+                                 const std::array<u8, kLodTableBytes>& after, float scale) {
+        for (size_t row = 0; row < kLodRowCount; ++row) {
+            float got = 0.0f;
+            const float want = kOriginalLodFactors[row] * scale;
+            std::memcpy(&got, after.data() + row * kLodRowStride, sizeof(float));
+            if (std::memcmp(&got, &want, sizeof(float)) != 0) {
+                return false;
+            }
+            if (std::memcmp(before.data() + row * kLodRowStride + sizeof(float),
+                            after.data() + row * kLodRowStride + sizeof(float),
+                            kLodRowStride - sizeof(float)) != 0) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    {
+        std::array<u8, kLodTableBytes> raw{};
+        raw.fill(0xA5);
+        const auto before = raw;
+        check(g, "original performs no writes", ApplyToTable(raw, "original") && raw == before, "");
+    }
+    {
+        auto buf = make_table();
+        const auto before = buf;
+        check(g, "short scales only the first float of all 21 rows by 0.6",
+              ApplyToTable(buf, "short") && check_scaled(before, buf, 0.6f), "");
+    }
+    {
+        auto buf = make_table();
+        const auto before = buf;
+        check(g, "long scales only the first float of all 21 rows by 1.5",
+              ApplyToTable(buf, "long") && check_scaled(before, buf, 1.5f), "");
+    }
+    {
+        auto buf = make_table();
+        const float bogus = 0.25f;
+        std::memcpy(buf.data() + 10 * kLodRowStride, &bogus, sizeof(float));
+        const auto before = buf;
+        std::string err;
+        check(g, "mismatch rejects with zero writes", !ApplyToTable(buf, "long", &err) && buf == before && !err.empty(),
+              err);
+    }
+    {
+        auto buf = make_table();
+        const auto before = buf;
+        check(g, "short buffer and unknown level write nothing",
+              !ApplyToTable(std::span<u8>(buf.data(), kLodTableBytes - 1), "short") &&
+                  !ApplyToTable(buf, "ultra") && buf == before,
+              "");
+    }
+    {
+        auto buf = make_table();
+        const auto before = buf;
+        const u64 addr = reinterpret_cast<u64>(buf.data());
+        const bool synthetic_ok =
+            addr <= kLodTableRva || (Install(addr - kLodTableRva, "short") && check_scaled(before, buf, 0.6f));
+        check(g, "Install guards null base, original no-op, and scales accessible table",
+              Install(0, "original") && !Install(0, "short") && !Install(0, "ultra") && synthetic_ok, "");
+    }
+}
+
 void RunChecks(const CheckFn& check, const std::filesystem::path& scratch) {
     std::error_code ec;
     std::filesystem::create_directories(scratch, ec);
@@ -1441,6 +1562,7 @@ void RunChecks(const CheckFn& check, const std::filesystem::path& scratch) {
     AnisotropyChecks(check, scratch);
     AntiAliasingChecks(check, scratch);
     ShadowQualityChecks(check, scratch);
+    DrawDistanceChecks(check, scratch);
     ConfigChecks(check, scratch);
     BindingChecks(check);
     KeyboardMouseChecks(check);

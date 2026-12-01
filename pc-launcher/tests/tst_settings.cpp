@@ -116,10 +116,24 @@ private slots:
         QVERIFY(fl->isActive("graphics.fov"));
         QVERIFY(fl->isActive("graphics.antiAliasing"));
         QVERIFY(!fl->isActive("graphics.shadowQuality"));
+        QVERIFY(!fl->isActive("graphics.drawDistance"));
         QVERIFY(fl->unavailableReason("display.showFps").isEmpty());
         QVERIFY(fl->isActive("display.showFps"));
         auto ss = Open("second_son", "SecondSonPC");
         QVERIFY(ss->isActive("graphics.motionBlur"));
+        QVERIFY(ss->isActive("graphics.drawDistance"));
+    }
+
+    void drawDistancePersists() {
+        const QString file = userFile("SecondSonPC");
+        QFile::remove(file);
+        auto m = Open("second_son", "SecondSonPC");
+        QCOMPARE(m->value("graphics.drawDistance").toString(), QStringLiteral("original"));
+        m->setValue("graphics.drawDistance", QStringLiteral("long"));
+        QVERIFY2(m->save(), qPrintable(m->lastError()));
+        QVERIFY(Fixture::Read(file).contains("drawDistance = "long""));
+        auto m2 = Open("second_son", "SecondSonPC");
+        QCOMPARE(m2->value("graphics.drawDistance").toString(), QStringLiteral("long"));
     }
 
     void experimentsDefaultOff() {

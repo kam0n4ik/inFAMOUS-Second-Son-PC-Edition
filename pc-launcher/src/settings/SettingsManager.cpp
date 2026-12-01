@@ -34,7 +34,7 @@ const QSet<QString>& KnownKeys() {
                               "Graphics.particleResolution", "Graphics.renderScale", "Graphics.fov", "Graphics.motionBlur",
                               "Graphics.motionBlurStrength", "Graphics.reflectionQuality", "Graphics.rainShadows",
                               "Graphics.anisotropy", "Graphics.antiAliasing", "Graphics.shadowQuality",
-                              "Graphics.textureQuality", "Graphics.upscaler", "Graphics.upscaleQuality",
+                              "Graphics.textureQuality", "Graphics.drawDistance", "Graphics.upscaler", "Graphics.upscaleQuality",
                               "Graphics.upscaleSharpness", "Graphics.frameGeneration", "Graphics.frameGenMultiplier",
                               "Graphics.reflex", "Audio.volume", "Audio.device", "Input.mouseSensitivity", "Input.invertY",
                               "Input.mouseDeadzone", "Input.captureMouse", "Input.motionSensitivity", "Input.sideways",

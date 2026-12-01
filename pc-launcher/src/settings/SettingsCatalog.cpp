@@ -321,6 +321,19 @@ QList<SettingDef> Build() {
         v << d;
     }
     {
+        auto d = Def("graphics.drawDistance", "Graphics", "drawDistance", S::Rendering, T::Choice, "Дальность прорисовки",
+                     "Draw distance");
+        d.groupRu = gQRu; d.groupEn = gQEn;
+        d.builtinDefault = QStringLiteral("original");
+        d.needsGame = GameCaps::EngineHooks;
+        d.choices = {{"short", "Близкая (60 %)", "Short (60 %)"},
+                     {"original", "Исходная (100 %)", "Original (100 %)"},
+                     {"long", "Дальняя (150 %)", "Long (150 %)"}};
+        Help(d, "Масштабирует таблицу дальностей LOD игры при запуске. Со следующего запуска.",
+             "Scales the game's LOD distance table at start. From the next start.");
+        v << d;
+    }
+    {
         auto d = Def("shaders.precompile", "ShaderCache", "precompile", S::Rendering, T::Bool, "Готовить шейдеры при запуске",
                      "Prepare shaders at start");
         d.groupRu = gShRu; d.groupEn = gShEn;
