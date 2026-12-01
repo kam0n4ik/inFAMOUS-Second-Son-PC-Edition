@@ -27,6 +27,7 @@
 #include "runtime/gpu/shader/gcn_program.h"
 #include "runtime/gpu/vulkan/vk_instancing.h"
 #include "runtime/gpu/vulkan/vk_api.h"
+#include "runtime/gpu/vulkan/vk_push_shadow.h"
 #include "runtime/gpu/vulkan/vk_pipelines.h"
 #include "runtime/gpu/vulkan/vk_buffer_cache.h"
 #include "runtime/gpu/u64_hash.h"
@@ -148,6 +149,8 @@ struct ExecutorStats {
     /// P4.7 binding shadow: graphics descriptors wanted / pushed, pushes left out (nothing differed), vertex and index
     /// buffer bindings left out (the bound ones)
     u64 desc_wanted = 0, desc_pushed = 0, desc_push_skipped = 0, vb_binds_skipped = 0, ib_binds_skipped = 0;
+    /// FRAMEBREAK binding shadow: compute descriptors wanted / pushed, pushes left out (nothing differed)
+    u64 desc_cs_wanted = 0, desc_cs_pushed = 0, desc_cs_skipped = 0;
     /// P4.7: streamed ranges / flattened user data that took the batch's earlier slice of the same bytes
     u64 stream_reused = 0, stream_reused_bytes = 0;
     /// SSPC_DIAG_STREAM_REUSE=verify: reuses copied again anyway / those whose bytes differed from the earlier slice
@@ -670,12 +673,8 @@ private:
     // records only the descriptors that differ (push descriptors are updated incrementally and stay valid until a push
     // with another layout) and no buffer binding it repeats. Off unless SSPC_DIAG_BIND_SHADOW=on: it pushes ~64% fewer
     // descriptors on the beach, but the A/B (3 pairs) found no time saved (docs\PHASE4_FOLIAGE_OPTIMIZATION.md).
-    struct DescShadow {
-        bool valid = false;
-        VkDescriptorType type = VK_DESCRIPTOR_TYPE_MAX_ENUM;
-        VkDescriptorBufferInfo buffer{};
-        VkDescriptorImageInfo image{};
-    };
+    // DescShadow (the per-binding record) lives in vk_push_shadow.h; FRAMEBREAK adds a compute shadow (desc_shadow_cs_)
+    // because VK_KHR_push_descriptor keeps a separate descriptor bank per pipeline bind point.
     bool bind_shadow_ = false;
     // P4.7: small ranges streamed in this batch, by range: the same range again with no guest memory change since
     // takes the slice it got (57% of the streamed copies on the beach were the same bytes again in the frame - one mesh
@@ -695,6 +694,12 @@ private:
     VkPipelineLayout desc_layout_ = VK_NULL_HANDLE; ///< the layout of the graphics push descriptors in desc_shadow_
     std::vector<DescShadow> desc_shadow_;            ///< by binding
     std::vector<VkWriteDescriptorSet> desc_changed_; ///< (capacity reused)
+    // FRAMEBREAK: the same shadow for compute dispatches. The compute bind point has its own push-descriptor bank
+    // (per-bind-point isolation), so this is independent of desc_shadow_; it is invalidated on every compute
+    // disturbance (layout change, descriptor-set bind, internal compute pass, command-buffer begin).
+    VkPipelineLayout desc_layout_cs_ = VK_NULL_HANDLE; ///< the layout of the compute push descriptors in desc_shadow_cs_
+    std::vector<DescShadow> desc_shadow_cs_;            ///< by binding
+    std::vector<VkWriteDescriptorSet> desc_changed_cs_; ///< (capacity reused)
     std::vector<VkBuffer> vb_last_;
     std::vector<VkDeviceSize> vb_off_last_;
     bool vb_valid_ = false;
