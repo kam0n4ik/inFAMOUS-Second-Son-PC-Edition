@@ -95,6 +95,8 @@ sharpening = true                  # RCAS after FSR
 sharpness = 88                     # 0..100 %
 renderScale = "auto"               # the 3D scene against the resolution: "auto" (at most 1080 lines) | "50".."100"
 fov = 100                          # 80..130 %: the player camera's field of view (cut-scenes keep theirs)
+drawDistance = "original"          # "short" (60 %) | "original" (100 %, the game's) | "long" (150 %):
+                                   # the game's LOD distance table scaled at start (docs\DRAW_DISTANCE.md)
 
 [Gamepad]                          # real controllers (DualShock 4 and others)
 vibration = 100                    # % of the rumble the game asks for; 0 = off

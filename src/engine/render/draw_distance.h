@@ -1,4 +1,4 @@
-// SecondSonPC — static draw-distance scaling ([Graphics] drawDistance).
+// SecondSonPC — the game's LOD distances ([Graphics] drawDistance; docs\DRAW_DISTANCE.md).
 //
 // Data facts verified against inFAMOUS Second Son eboot.bin (attributed to Liondarkz, liondarkz-issn_pc
 // src/view_hook.h, and HayatoG, port/src/view_hook.h; own implementation from those facts, no code copied):

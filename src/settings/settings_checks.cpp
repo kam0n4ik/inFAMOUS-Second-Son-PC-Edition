@@ -2,6 +2,7 @@
 #include "settings/settings_checks.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
