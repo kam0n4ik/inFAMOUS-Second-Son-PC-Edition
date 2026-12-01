@@ -27,7 +27,8 @@ to use the spray chord. Keyboard/mouse motion controls remain available and use 
 - View alone: the centre contact lands with the press; the click follows 50 ms later, is held while View is held
   (at least 50 ms) and the finger lingers 100 ms after the click ends, so a quick tap is a 200 ms contact. A swipe,
   two fingers or a lost pad cancel the click at once. Starting a swipe ends that contact and emits a fresh contact
-  ID, with no click; the guest hold timer restarts for the new ID.
+  ID, with no click; the guest hold timer restarts for the new ID. A re-press inside the tail likewise lands a fresh
+  contact ID, so the guest hold timer restarts instead of reading two quick taps as one continuous hold.
 - A swipe crosses 1400 horizontal / 700 vertical units in 250 ms, within the 1920×942 virtual touch space. Its
   endpoint remains down while View is held, even with a centred stick and simultaneous attacks.
 - After a swipe, the View click stays suppressed until View is released. It cannot fall back into absorption.

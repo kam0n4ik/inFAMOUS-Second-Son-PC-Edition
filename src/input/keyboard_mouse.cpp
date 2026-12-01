@@ -604,8 +604,12 @@ PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
     if (gp.drag || gp.two_fingers || !gamepad.connected || !gamepad.focused) {
         gp_click_ = gp_click_held_ = false;
     }
+    // A press that lands a fresh finger: a brand-new press, or one inside the previous tail. The
+    // guest's hold timer restarts on a new contact ID, so a rapid re-press must not reuse the
+    // lingering finger (captured before the press mutates the flags below).
+    const bool gp_click_lands = gp.press && (!gp_click_ || !gp_click_held_);
     if (gp.press) {
-        if (!gp_click_ || !gp_click_held_) { // a new press, also one inside the previous tail
+        if (gp_click_lands) { // a new press, also one inside the previous tail
             gp_click_ = gp_click_held_ = true;
             gp_click_down_us_ = now_us;
         }
@@ -693,7 +697,9 @@ PadState KeyboardMouse::Read(u64 now_us, const GamepadSample& gamepad) {
     // The keyboard's own touchpad key is immediate; the controller's click plays the finger first
     // and the click after kVirtualClickLeadUs (the contact stays down for the tail).
     const bool tap = Pressed(Action::TouchPad) || gp_click_;
-    if (tap && !tap_ && !drag_) {
+    // A fresh press lands a new finger even when the previous one still lingers in its tail: the
+    // guest's hold timer restarts on the new ID instead of reading two presses as one hold.
+    if ((tap && !tap_ && !drag_) || (gp_click_lands && tap_ && !drag_)) {
         finger_id_ = NextTouchId();
     }
     tap_ = tap;

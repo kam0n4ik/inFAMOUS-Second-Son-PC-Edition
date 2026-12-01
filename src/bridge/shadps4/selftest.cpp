@@ -5014,6 +5014,22 @@ void TestControllerGestures(Totals& t) {
         p.view = false; p.buttons = 0; s = frame();
         c.Check("View release emits contact release", !s.touch_active && !s.touch[0].down && !s.touch[1].down, "");
     }
+    // A rapid re-press inside the click tail lands a fresh finger: the guest hold timer restarts on
+    // the new contact ID instead of reading the two presses as one continuous hold.
+    p.view = true; p.buttons = Input::Button::TouchPad; s = frame();
+    const u8 tap_id = s.touch[0].id;
+    c.Check("View press lands a centre contact before the click", s.touch[0].down && s.touch[0].x == 960 &&
+                s.touch[0].y == 471 && (s.buttons & Input::Button::TouchPad) == 0, "");
+    for (int i = 0; i < 6; ++i) { s = frame(); } // 60 ms: past the 50 ms lead
+    c.Check("the click is on after the lead", (s.buttons & Input::Button::TouchPad) != 0, "");
+    p.view = false; p.buttons = 0; s = frame(); // release: the click ends, the finger lingers
+    for (int i = 0; i < 5; ++i) { s = frame(); } // 50 ms into the 100 ms tail
+    c.Check("the released finger still lingers in the tail", s.touch[0].down && s.touch[0].id == tap_id &&
+                (s.buttons & Input::Button::TouchPad) == 0, "");
+    p.view = true; p.buttons = Input::Button::TouchPad; s = frame(); // re-press inside the tail
+    c.Check("a re-press inside the tail lands a fresh contact", s.touch[0].down && s.touch[0].id != tap_id &&
+                (s.buttons & Input::Button::TouchPad) == 0, "");
+    p.view = false; p.buttons = 0; frame();
     p.view = true; p.buttons = Input::Button::L1 | Input::Button::TouchPad; s = frame();
     const auto two = s.touch;
     c.Check("two fingers have separate ids and left/right coordinates", two[0].down && two[1].down &&
