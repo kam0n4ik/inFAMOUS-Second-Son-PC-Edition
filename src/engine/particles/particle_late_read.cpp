@@ -391,6 +391,12 @@ bool InstallFromEnvironment(u64 eboot_base, u64 eboot_size) {
     if (!options.late_read && !options.light_one_submit) {
         return true;
     }
+    // The relocated wait relies on REA-3 clearing deferred state at safe frame boundaries.
+    // Refuse the explicitly unsafe diagnostic override before touching guest code.
+    if (ReadEnv("SSPC_R9_REA3_SAFE_RESET") == "0") {
+        SSPC_LOG(Engine, Error, "particle late read refused: SSPC_R9_REA3_SAFE_RESET=0 is incompatible");
+        return false;
+    }
     if (eboot_base == 0 || eboot_size == 0) {
         SSPC_LOG(Engine, Error, "particle late read not installed: invalid guest image ({:#x}, {:#x})",
                  eboot_base, eboot_size);
