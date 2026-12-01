@@ -71,6 +71,7 @@
 #include "engine/game_fixes.h"
 #include "engine/mouse_camera.h"
 #include "engine/job_system.h"
+#include "engine/particles/particle_late_read.h"
 #include "engine/particles/smoke_quality.h"
 #include "engine/render/post_effects.h"
 #include "engine/render/weather.h"
@@ -908,6 +909,10 @@ void RunSspcLoader(const App::Config& cfg, const std::string& guest_eboot_path,
     // particleResolution (SSPC_SMOKE_QUALITY / SSPC_PARTICLE_RES).
     Engine::Particles::Install(linker.GetModule(eboot_index)->Base(), cfg.pc.smoke_quality,
                                cfg.pc.particle_resolution);
+    // Experimental particle late read (SSPC_PARTICLE_LATE_READ=1) and optional per-light single ring submit
+    // (SSPC_PARTICLE_LIGHT_ONE_SUBMIT=1, requires late read): off by default; CUSA00004 01.07 byte-verified.
+    Engine::Particles::LateRead::InstallFromEnvironment(linker.GetModule(eboot_index)->Base(),
+                                                        linker.GetModule(eboot_index)->aligned_base_size);
     // R12 weather (diagnostics, SSPC_R12_WEATHER only): the stand's reproducible weather states (docs/R12_WEATHER.md)
     Engine::Render::Weather::InstallFromEnvironment(linker.GetModule(eboot_index)->Base(), cfg.logs_dir);
     // R11 post effects (both backends): the game's own unless [Graphics] motionBlur / motionBlurStrength (SSPC_POSTFX_*;

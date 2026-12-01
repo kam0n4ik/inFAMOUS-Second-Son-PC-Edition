@@ -326,6 +326,24 @@ constexpr Experiment kExperiments[] = {
                 "without the emulation of the console's lane masks: 8.5 -> 1.5 ms of GPU a frame there, the same results.",
      .help_ru = "Эксперимент, выключено. Шейдер ранжирования частиц (0x2edaa0c00, 80 запусков за кадр в сохранении "
                 "владельца) без эмуляции масок линий консоли: 8,5 -> 1,5 мс видеокарты за кадр, результат тот же."},
+    {.env = "SSPC_PARTICLE_LATE_READ", .group_en = kFxEn, .group_ru = kFxRu, .on = "1", .off = "0",
+     .en = "Particle late read (experimental)", .ru = "Позднее чтение частиц (эксперимент)",
+     .help_en = "Experiment, off. Moves the particle control-block readback (0x3edef0) to the start of the next "
+                "frame before 0x3ee7d0 so Game:Main avoids a mid-frame GPU readback stall (keeps the 0x29cd56 join/wait). "
+                "CUSA00004 01.07 only; verified all-or-nothing before writing. Not yet A/B measured on SecondSonPC.",
+     .help_ru = "Эксперимент, выключено. Переносит чтение управляющих блоков частиц (0x3edef0) в начало следующего "
+                "кадра перед 0x3ee7d0, чтобы Game:Main не ждал GPU в середине кадра (вызов 0x29cd56 сохранён). "
+                "Только CUSA00004 01.07; проверка всех байтов до записи. В SecondSonPC ещё не замерено в A/B."},
+    {.env = "SSPC_PARTICLE_LIGHT_ONE_SUBMIT", .group_en = kFxEn, .group_ru = kFxRu, .on = "1", .off = "0",
+     .requires_env = "SSPC_PARTICLE_LATE_READ",
+     .en = "Particle lights: single ring submit (experimental)",
+     .ru = "Огни частиц: один submit кольца (эксперимент)",
+     .help_en = "Experiment, off. With particle late read: turns the per-light compute ring submit at 0x3f4036 "
+                "into a 5-byte NOP so light DMAs ride 0x3ee7d0's submit. Separate switch because single-submit "
+                "interaction with SecondSonPC's Gnm/REA-3 pipeline is not yet verified in gameplay.",
+     .help_ru = "Эксперимент, выключено. Вместе с поздним чтением частиц: заменяет submit кольца на каждый огонь "
+                "(0x3f4036) на 5-байтный NOP, чтобы DMA уходили вместе с submit 0x3ee7d0. Отдельный флаг, так как "
+                "совместимость с конвейером Gnm/REA-3 в игре ещё не проверена."},
 
     // ---- system libraries (play.cmd)
     {.env = "SSPC_R10_AJM", .group_en = kSysEn, .group_ru = kSysRu, .on = "native", .off = "bridge",
