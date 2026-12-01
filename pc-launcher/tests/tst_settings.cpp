@@ -131,7 +131,7 @@ private slots:
         QCOMPARE(m->value("graphics.drawDistance").toString(), QStringLiteral("original"));
         m->setValue("graphics.drawDistance", QStringLiteral("long"));
         QVERIFY2(m->save(), qPrintable(m->lastError()));
-        QVERIFY(Fixture::Read(file).contains("drawDistance = "long""));
+        QVERIFY(Fixture::Read(file).contains("drawDistance = \"long\""));
         auto m2 = Open("second_son", "SecondSonPC");
         QCOMPARE(m2->value("graphics.drawDistance").toString(), QStringLiteral("long"));
     }
