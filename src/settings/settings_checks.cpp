@@ -119,6 +119,13 @@ void Registry(const CheckFn& check) {
     const Desc* sens = Find("input.mouseSensitivity");
     check(g, "range: NaN sensitivity refused", sens != nullptr && !Validate(*sens, Value{std::nan("")}, e), e);
     check(g, "range: sensitivity 0.5 accepted", sens != nullptr && Validate(*sens, Value{0.5}, e), e);
+    for (const auto id : {"gamepad.leftDeadzone", "gamepad.rightDeadzone"}) {
+        const Desc* dz = Find(id);
+        check(g, std::string(id) + ": 0..50 percent, invalid types/ranges refused",
+              dz != nullptr && Validate(*dz, Value{s64{0}}, e) && Validate(*dz, Value{s64{50}}, e) &&
+                  !Validate(*dz, Value{s64{-1}}, e) && !Validate(*dz, Value{s64{51}}, e) &&
+                  !Validate(*dz, Value{std::nan("")}, e) && !Validate(*dz, Value{std::string("15")}, e), e);
+    }
     const Desc* pm = Find("display.presentMode");
     check(g, "choice: unknown value refused", pm != nullptr && !Validate(*pm, Value{std::string("vsync")}, e), e);
     // R11 display: the stored values of the older files stay valid, the new list values and a file's own numbers too
@@ -184,6 +191,8 @@ void UserFile(const CheckFn& check, const fs::path& dir) {
     o["audio.volume"] = s64{35};
     o["input.mouseSensitivity"] = 1.0;
     o["gamepad.cameraSensitivity"] = 1.25;
+    o["gamepad.leftDeadzone"] = s64{17};
+    o["gamepad.rightDeadzone"] = s64{8};
     o["display.presentMode"] = std::string("fifo");
     o["display.frameRateLimit"] = std::string("75"); // (R11: a number outside the list, as a hand-edited file has it)
     o["display.resolution"] = std::string("1366x768");
@@ -517,6 +526,18 @@ void KeyboardMouseChecks(const CheckFn& check) {
 
 void GamepadChecks(const CheckFn& check) {
     const auto g = "Input.gamepad";
+    const Input::GamepadTuning defaults;
+    u8 lx = Input::EncodePhysicalStickAxis(1156), ly = Input::EncodePhysicalStickAxis(-3225);
+    u8 rx = Input::EncodePhysicalStickAxis(-478), ry = Input::EncodePhysicalStickAxis(-1087);
+    Input::ApplyStickDeadzone(lx, ly, defaults.left_deadzone);
+    Input::ApplyStickDeadzone(rx, ry, defaults.right_deadzone);
+    check(g, "reported Xbox resting axes become exact guest neutral", lx == 128 && ly == 128 && rx == 128 && ry == 128, "");
+    check(g, "physical signed axes preserve endpoints and centre",
+          Input::EncodePhysicalStickAxis(-32768) == 0 && Input::EncodePhysicalStickAxis(0) == 128 &&
+              Input::EncodePhysicalStickAxis(32767) == 255, "");
+    auto cfg = TestConfig();
+    check(g, "old configurations default to independent 15 / 10 percent deadzones",
+          cfg.pc.left_deadzone == 15 && cfg.pc.right_deadzone == 10, "");
     const Input::GamepadTuning neutral;
     bool identity = true;
     for (int x = 0; x < 256; x += 3) {
