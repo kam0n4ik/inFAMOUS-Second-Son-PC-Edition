@@ -301,7 +301,9 @@ Input::GamepadTuning Tuning(const App::Config& c) {
     return {.camera_sensitivity = c.pc.camera_sensitivity,
             .invert_camera_x = c.pc.invert_camera_x,
             .invert_camera_y = c.pc.invert_camera_y,
-            .vibration_percent = c.pc.vibration};
+            .vibration_percent = c.pc.vibration,
+            .left_deadzone = c.pc.left_deadzone / 100.0,
+            .right_deadzone = c.pc.right_deadzone / 100.0};
 }
 
 /// The window's mode, size and display as the settings say (main thread).

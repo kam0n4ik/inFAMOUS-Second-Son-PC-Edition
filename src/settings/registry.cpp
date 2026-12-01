@@ -936,6 +936,28 @@ void Build(Registry& r) {
 
     // ------------------------------------------------------------------ Gamepad
     v.push_back(Desc{
+        .id = "gamepad.leftDeadzone", .table = "Gamepad", .key = "leftDeadzone", .category = Category::Gamepad,
+        .type = Type::Int, .apply = Apply::Live, .needs = Capability::RealController, .min = 0, .max = 50,
+        .ui_min = 0, .ui_max = 50, .step = 1, .unit = "%", .en = "Left stick deadzone", .ru = "Мёртвая зона левого стика",
+        .help_en = "Radial deadzone of the physical movement stick. Increase if the character moves at rest. "
+                   "0 % disables it; keyboard and mouse are unaffected.",
+        .help_ru = "Радиальная мёртвая зона физического стика движения. Увеличьте, если персонаж движется при "
+                   "отпущенном стике. 0 % — выключена; клавиатура и мышь не затрагиваются.",
+        .get = [](const Config& c, const Desc&) -> Value { return static_cast<s64>(c.pc.left_deadzone); },
+        .set = [](Config& c, const Desc&, const Value& x) { c.pc.left_deadzone = static_cast<u32>(std::get<s64>(x)); },
+    });
+    v.push_back(Desc{
+        .id = "gamepad.rightDeadzone", .table = "Gamepad", .key = "rightDeadzone", .category = Category::Gamepad,
+        .type = Type::Int, .apply = Apply::Live, .needs = Capability::RealController, .min = 0, .max = 50,
+        .ui_min = 0, .ui_max = 50, .step = 1, .unit = "%", .en = "Right stick deadzone", .ru = "Мёртвая зона правого стика",
+        .help_en = "Radial deadzone of the physical camera stick, before sensitivity and inversion. Increase if the "
+                   "camera drifts at rest. 0 % disables it; keyboard and mouse are unaffected.",
+        .help_ru = "Радиальная мёртвая зона физического стика камеры, до чувствительности и инверсии. Увеличьте, если "
+                   "камера движется при отпущенном стике. 0 % — выключена; клавиатура и мышь не затрагиваются.",
+        .get = [](const Config& c, const Desc&) -> Value { return static_cast<s64>(c.pc.right_deadzone); },
+        .set = [](Config& c, const Desc&, const Value& x) { c.pc.right_deadzone = static_cast<u32>(std::get<s64>(x)); },
+    });
+    v.push_back(Desc{
         .id = "gamepad.vibration", .table = "Gamepad", .key = "vibration", .category = Category::Gamepad,
         .type = Type::Int, .apply = Apply::Live, .needs = Capability::RealController, .min = 0, .max = 100,
         .ui_min = 0, .ui_max = 100, .step = 10, .unit = "%", .en = "Vibration", .ru = "Вибрация",

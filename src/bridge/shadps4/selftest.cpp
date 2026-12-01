@@ -59,6 +59,7 @@
 #include "runtime/kernel/kernel.h"
 #include "runtime/kernel/pthread_sync.h"
 #include "runtime/memory/direct_memory.h"
+#include "runtime/pad/pad.h"
 #include "settings/settings_checks.h"
 #include "ui/save_data_dialog.h"
 #include "runtime/psf/param_sfo.h"
@@ -4832,6 +4833,91 @@ void TestGuestMemoryApi(Totals& t) {
     c.Summary();
 }
 
+/// Exercise the real scePadReadState merge with a scripted physical controller, not a duplicate filter.
+void TestPhysicalSticks(Totals& t, const App::Config& cfg) {
+    struct ScriptedHost final : Pad::Host {
+        Pad::PhysicalState state;
+        bool connected = true;
+        u64 now = 1'000'000;
+        bool ReadPhysical(s32 slot, Pad::PhysicalState& out) override {
+            out = state;
+            return connected && slot == 0;
+        }
+        void SetLightBar(s32, u8, u8, u8) override {}
+        void SetVibration(s32, u8, u8) override {}
+        void ResetOrientation(s32) override {}
+        bool OverlayHasInput() override { return false; }
+        bool ReportsTouchTime() override { return false; }
+        u64 ProcessTimeUs() override { return now += 10'000; }
+    } host;
+    InputChecks c{t, "Input.physical"};
+    Input::KeyboardMouse reference;
+    reference.Configure(Input::DefaultSettings());
+    reference.AttachWindow(nullptr, true);
+    auto& km = Input::Player1();
+    km.Configure(Input::DefaultSettings());
+    km.AttachWindow(nullptr, true);
+    km.SetMenuOpen(true);
+    km.SetMenuOpen(false);
+    const auto key = [&](bool down) {
+        auto e = KeyEvent(SDL_SCANCODE_W, down);
+        e.key.which = Input::KeyboardMouse::kScriptedInputId;
+        km.OnEvent(e);
+        reference.OnEvent(e);
+    };
+    Pad::SetHost(&host);
+    Pad::SetMenuBlocksInput(false);
+    Pad::SetGamepadTuning({});
+    Call<s32>(NativeOf("hv1luiJrqQM"));
+    const s32 h = Call<s32>(NativeOf("xk0AcarP3V4"), 1000, 0, 0, static_cast<const void*>(nullptr));
+    alignas(16) u8 data[120]{};
+    Input::PadState expected;
+    const auto read = [&] {
+        c.Check("scePadReadState succeeds", Call<s32>(NativeOf("YndgXqQVV7c"), h, static_cast<void*>(data)) == 0, "");
+        expected = reference.Read(host.now);
+    };
+    const auto neutral = [&] { return data[4] == 128 && data[5] == 128 && data[6] == 128 && data[7] == 128; };
+    host.state.lx = 132; host.state.ly = 115; host.state.rx = 126; host.state.ry = 124;
+    read();
+    c.Check("reported physical rest -> exact guest neutral", neutral(), PadDataLine(data));
+    key(true);
+    read();
+    c.Check("physical rest cannot override keyboard W", data[4] == 128 && data[5] == 0, PadDataLine(data));
+    key(false);
+    auto motion = MotionEvent(3.0f, 0.0f);
+    motion.motion.which = Input::KeyboardMouse::kScriptedInputId;
+    km.OnEvent(motion);
+    reference.OnEvent(motion);
+    read();
+    c.Check("slow mouse retains its existing anti-deadzone", data[6] == expected.rx && data[6] > 128 && data[7] == 128,
+            PadDataLine(data));
+    read();
+    c.Check("released mouse and physical rest stay neutral", neutral(), PadDataLine(data));
+    host.state.lx = host.state.rx = 96; host.state.ly = host.state.ry = 128;
+    read();
+    c.Check("left/right filters applied independently and once", data[4] == 113 && data[6] == 107, PadDataLine(data));
+    host.connected = false;
+    read();
+    c.Check("disconnect drops physical state", neutral(), PadDataLine(data));
+    host.connected = true;
+    host.state.lx = 255;
+    read();
+    c.Check("reconnect restores full physical travel", data[4] == 255, PadDataLine(data));
+    Pad::SetMenuBlocksInput(true);
+    read();
+    c.Check("menu-blocked guest input is neutral", neutral(), PadDataLine(data));
+    Pad::SetMenuBlocksInput(false);
+    Call<s32>(NativeOf("6ncge5+l5Qs"), h);
+    km.SetMenuOpen(true);
+    km.SetMenuOpen(false);
+    InstallNativeInput(cfg, nullptr, true);
+    Pad::SetGamepadTuning({.camera_sensitivity = cfg.pc.camera_sensitivity,
+                          .invert_camera_x = cfg.pc.invert_camera_x, .invert_camera_y = cfg.pc.invert_camera_y,
+                          .vibration_percent = cfg.pc.vibration,
+                          .left_deadzone = cfg.pc.left_deadzone / 100.0, .right_deadzone = cfg.pc.right_deadzone / 100.0});
+    c.Summary();
+}
+
 /// PC settings (docs/PC_SETTINGS_IMPLEMENTATION.md): registry, user file, service, bindings, controllers, menu model.
 void TestPcSettings(Totals& t, const App::Config& cfg) {
     std::map<std::string, std::unique_ptr<InputChecks>> groups; // stable names for InputChecks
@@ -4877,6 +4963,8 @@ int RunSelfTest(const App::Config& cfg) {
     const bool savedata_only = std::string_view(only) == "savedata";
     decltype(TestShaderFrontend(cfg)) native_groups;
     if (settings_only) {
+        TestInput(t);
+        TestPhysicalSticks(t, cfg);
         TestPcSettings(t, cfg);
     }
     if (savedata_only) {
@@ -4896,6 +4984,7 @@ int RunSelfTest(const App::Config& cfg) {
     TestUserService(t);
     TestPad(t);
     TestInput(t);
+    TestPhysicalSticks(t, cfg);
     TestPcSettings(t, cfg);
     TestSaveDataDialog(t, cfg);
     TestKernelTime(t);

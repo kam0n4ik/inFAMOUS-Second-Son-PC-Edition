@@ -97,6 +97,8 @@ renderScale = "auto"               # the 3D scene against the resolution: "auto"
 fov = 100                          # 80..130 %: the player camera's field of view (cut-scenes keep theirs)
 
 [Gamepad]                          # real controllers (DualShock 4 and others)
+leftDeadzone = 15                  # radial movement stick deadzone, 0..50 %; 0 = off (not keyboard/mouse)
+rightDeadzone = 10                 # radial camera stick deadzone, 0..50 %; before sensitivity/inversion
 vibration = 100                    # % of the rumble the game asks for; 0 = off
 cameraSensitivity = 1.0            # right stick multiplier (0.25..2.0), on top of the game's own option
 invertCameraX = false
