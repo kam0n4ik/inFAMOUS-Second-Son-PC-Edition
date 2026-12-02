@@ -119,6 +119,7 @@ s32 g_next_handle = 1;
 std::map<s32, Opened> g_handles;
 u64 g_virtual_touch_down_us = 0;
 bool g_virtual_touch = false;
+u8 g_virtual_touch_id = 0;
 Input::GamepadTuning g_tuning;         // [Gamepad] (g_mutex)
 std::atomic<bool> g_menu_blocks{false}; // SecondSonPC's settings menu has the input
 
@@ -152,14 +153,31 @@ void Fill(PadData& d, s32 slot, Input::ReadInfo* info = nullptr) {
     d.timestamp = now;
     d.connected_count = physical ? p.connected_count : 1;
     if (host->OverlayHasInput() || g_menu_blocks.load(std::memory_order_relaxed)) {
+        if (keyboard) {
+            Input::Player1().SuspendGamepad();
+            g_virtual_touch = false;
+        }
         d.buttons = kIntercepted;
         d.left_x = d.left_y = d.right_x = d.right_y = 128;
         return;
     }
 
     Input::PadState v;
+    Input::GamepadSample controls;
+    if (physical) {
+        Input::ApplyStickDeadzone(p.lx, p.ly, g_tuning.left_deadzone);
+        Input::ApplyStickDeadzone(p.rx, p.ry, g_tuning.right_deadzone);
+        controls = p.controls;
+        controls.motion_chord = g_tuning.motion_chord;
+        controls.connected = true;
+        controls.buttons = p.buttons;
+        controls.rx = p.rx;
+        controls.ry = p.ry;
+        controls.lx = p.lx;
+        controls.ly = p.ly;
+    }
     if (keyboard) {
-        v = Input::Player1().Read(now);
+        v = Input::Player1().Read(now, controls);
         if (info != nullptr) {
             *info = v.info;
         }
@@ -167,6 +185,14 @@ void Fill(PadData& d, s32 slot, Input::ReadInfo* info = nullptr) {
     u32 buttons = v.buttons;
     u8 lx = v.lx, ly = v.ly, rx = v.rx, ry = v.ry, l2 = v.l2, r2 = v.r2;
     if (physical) {
+        p.buttons &= ~v.consumed_gamepad_buttons;
+        if (v.suppress_gamepad_camera) {
+            // The physical stick was already merged into the virtual pad by Read (it receives the same
+            // sample), so both contributions have to go back to neutral: neutralising p alone leaves
+            // the deflected value that v carries and the merge below would keep it.
+            p.rx = p.ry = 128;
+            rx = ry = 128;
+        }
         Input::TuneRightStick(p.rx, p.ry, g_tuning); // the camera stick ([Gamepad]; neutral: unchanged)
         buttons |= p.buttons;
         if (Deflection(p.lx, p.ly) > Deflection(lx, ly)) {
@@ -206,8 +232,9 @@ void Fill(PadData& d, s32 slot, Input::ReadInfo* info = nullptr) {
 
     // Touch pad: a virtual finger wins over a real one.
     const bool virtual_touch = keyboard && v.touch_active;
-    if (virtual_touch && !g_virtual_touch) {
+    if (virtual_touch && (!g_virtual_touch || g_virtual_touch_id != v.touch[0].id)) {
         g_virtual_touch_down_us = now;
+        g_virtual_touch_id = v.touch[0].id;
     }
     g_virtual_touch = virtual_touch;
     u32 held_us = 0;

@@ -7,6 +7,9 @@
 //    the native libScePad reads them through Pad::Host until SecondSonPC has its own controller
 //    backend (Phase 3).
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_joystick.h>
+#include <atomic>
 
 #include "app/config.h"
 #include "base/log.h"
@@ -25,6 +28,8 @@
 namespace SecondSon::Bridge {
 
 namespace {
+
+std::atomic<bool> g_input_focused{true};
 
 ::Input::GameController* Controller(s32 slot) {
     return (*Common::Singleton<::Input::GameControllers>::Instance())[static_cast<size_t>(slot)];
@@ -49,10 +54,28 @@ public:
         using ::Input::Axis;
         const auto axis = [&s](Axis a) { return static_cast<u8>(s.axes[static_cast<int>(a)]); };
         out.buttons = static_cast<u32>(s.buttonsState);
-        out.lx = axis(Axis::LeftX);
-        out.ly = axis(Axis::LeftY);
-        out.rx = axis(Axis::RightX);
-        out.ry = axis(Axis::RightY);
+        // The bridge's event axes already have a per-axis deadzone/rescale. Sample only the
+        // physical sticks directly so our configurable radial deadzone is applied exactly once.
+        // SDL permits these reads from any thread; lock the joystick list across hot-unplug.
+        SDL_LockJoysticks();
+        auto* pad = c->m_sdl_gamepad;
+        const bool connected = pad != nullptr && SDL_GamepadConnected(pad);
+        if (connected) {
+            out.lx = Input::EncodePhysicalStickAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX));
+            out.ly = Input::EncodePhysicalStickAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY));
+            out.rx = Input::EncodePhysicalStickAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX));
+            out.ry = Input::EncodePhysicalStickAxis(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY));
+            out.controls.device = SDL_GetGamepadID(pad);
+            out.controls.connected = true;
+            out.controls.focused = g_input_focused.load(std::memory_order_relaxed);
+            out.controls.emulate_touch = SDL_GetNumGamepadTouchpads(pad) == 0;
+            out.controls.emulate_motion = !SDL_GamepadHasSensor(pad, SDL_SENSOR_GYRO);
+            out.controls.view = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK);
+        }
+        SDL_UnlockJoysticks();
+        if (!connected) {
+            return false;
+        }
         out.l2 = axis(Axis::TriggerLeft);
         out.r2 = axis(Axis::TriggerRight);
         out.acceleration = {static_cast<float>(s.acceleration.x * 0.098),
@@ -97,6 +120,9 @@ public:
 };
 
 bool InterceptWindowEvent(const SDL_Event& event) {
+    if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST || event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+        g_input_focused.store(event.type == SDL_EVENT_WINDOW_FOCUS_GAINED, std::memory_order_relaxed);
+    }
     // SecondSonPC's settings menu first (F1, its controller button; everything while it is open).
     switch (Ui::Menu().OnEvent(event)) {
     case Ui::EventRoute::Consumed:
@@ -125,6 +151,8 @@ void StartControllers() {
 
 void InstallNativeInput(const App::Config& cfg, SDL_Window* window, bool test_mode) {
     static PadHostImpl host;
+    g_input_focused.store(test_mode || window == nullptr || (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0,
+                          std::memory_order_relaxed);
     Pad::SetHost(&host);
     Pad::SetInputLog(cfg.input_log);
     Input::Player1().Configure(cfg.input);

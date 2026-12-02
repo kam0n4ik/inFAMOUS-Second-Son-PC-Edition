@@ -59,6 +59,7 @@
 #include "runtime/kernel/kernel.h"
 #include "runtime/kernel/pthread_sync.h"
 #include "runtime/memory/direct_memory.h"
+#include "runtime/pad/pad.h"
 #include "settings/settings_checks.h"
 #include "ui/save_data_dialog.h"
 #include "runtime/psf/param_sfo.h"
@@ -4832,6 +4833,337 @@ void TestGuestMemoryApi(Totals& t) {
     c.Summary();
 }
 
+/// Exercise the real scePadReadState merge with a scripted physical controller, not a duplicate filter.
+void TestPhysicalSticks(Totals& t, const App::Config& cfg) {
+    struct ScriptedHost final : Pad::Host {
+        Pad::PhysicalState state;
+        bool connected = true;
+        u64 now = 1'000'000;
+        bool ReadPhysical(s32 slot, Pad::PhysicalState& out) override {
+            out = state;
+            return connected && slot == 0;
+        }
+        void SetLightBar(s32, u8, u8, u8) override {}
+        void SetVibration(s32, u8, u8) override {}
+        void ResetOrientation(s32) override {}
+        bool OverlayHasInput() override { return false; }
+        bool ReportsTouchTime() override { return true; }
+        u64 ProcessTimeUs() override { return now += 10'000; }
+    } host;
+    InputChecks c{t, "Input.physical"};
+    Input::KeyboardMouse reference;
+    reference.Configure(Input::DefaultSettings());
+    reference.AttachWindow(nullptr, true);
+    auto& km = Input::Player1();
+    km.Configure(Input::DefaultSettings());
+    km.AttachWindow(nullptr, true);
+    km.SetMenuOpen(true);
+    km.SetMenuOpen(false);
+    const auto key = [&](bool down) {
+        auto e = KeyEvent(SDL_SCANCODE_W, down);
+        e.key.which = Input::KeyboardMouse::kScriptedInputId;
+        km.OnEvent(e);
+        reference.OnEvent(e);
+    };
+    Pad::SetHost(&host);
+    Pad::SetMenuBlocksInput(false);
+    Pad::SetGamepadTuning({});
+    Call<s32>(NativeOf("hv1luiJrqQM"));
+    const s32 h = Call<s32>(NativeOf("xk0AcarP3V4"), 1000, 0, 0, static_cast<const void*>(nullptr));
+    alignas(16) u8 data[120]{};
+    Input::PadState expected;
+    const auto read = [&] {
+        c.Check("scePadReadState succeeds", Call<s32>(NativeOf("YndgXqQVV7c"), h, static_cast<void*>(data)) == 0, "");
+        expected = reference.Read(host.now);
+    };
+    const auto neutral = [&] { return data[4] == 128 && data[5] == 128 && data[6] == 128 && data[7] == 128; };
+    host.state.lx = 132; host.state.ly = 115; host.state.rx = 126; host.state.ry = 124;
+    read();
+    c.Check("reported physical rest -> exact guest neutral", neutral(), PadDataLine(data));
+    key(true);
+    read();
+    c.Check("physical rest cannot override keyboard W", data[4] == 128 && data[5] == 0, PadDataLine(data));
+    key(false);
+    auto motion = MotionEvent(3.0f, 0.0f);
+    motion.motion.which = Input::KeyboardMouse::kScriptedInputId;
+    km.OnEvent(motion);
+    reference.OnEvent(motion);
+    read();
+    c.Check("slow mouse retains its existing anti-deadzone", data[6] == expected.rx && data[6] > 128 && data[7] == 128,
+            PadDataLine(data));
+    read();
+    c.Check("released mouse and physical rest stay neutral", neutral(), PadDataLine(data));
+    host.state.lx = host.state.rx = 96; host.state.ly = host.state.ry = 128;
+    read();
+    c.Check("left/right filters applied independently and once", data[4] == 113 && data[6] == 107, PadDataLine(data));
+    host.connected = false;
+    read();
+    c.Check("disconnect drops physical state", neutral(), PadDataLine(data));
+    host.connected = true;
+    host.state.lx = 255;
+    read();
+    c.Check("reconnect restores full physical travel", data[4] == 255, PadDataLine(data));
+    Pad::SetMenuBlocksInput(true);
+    read();
+    c.Check("menu-blocked guest input is neutral", neutral(), PadDataLine(data));
+    Pad::SetMenuBlocksInput(false);
+    const auto guest_buttons = [&] { u32 bits; std::memcpy(&bits, data, sizeof(bits)); return bits; };
+    host.state = {};
+    host.state.controls = {.device = 1, .connected = true, .emulate_touch = true, .emulate_motion = true};
+    read(); // fresh released controls rearm after menu capture
+    host.state.controls.view = true; host.state.buttons = Input::Button::TouchPad;
+    read();
+    c.Check("Xbox View lands the guest contact before the click", data[52] == 1 &&
+                (guest_buttons() & Input::Button::TouchPad) == 0, PadDataLine(data));
+    const u8 contact_id = data[64];
+    for (int i = 0; i < 5; ++i) { read(); } // 50 ms of real time: the click follows the finger
+    c.Check("Xbox View click follows the contact after the lead", data[52] == 1 && data[64] == contact_id &&
+                (guest_buttons() & Input::Button::TouchPad) != 0, PadDataLine(data));
+    host.state.rx = 255;
+    read();
+    u32 held = 0; std::memcpy(&held, data + 56, sizeof(held));
+    const u8 swipe_id = data[64];
+    c.Check("new swipe contact restarts guest hold timer", swipe_id != contact_id && held == 0, "");
+    for (int i = 0; i < 25; ++i) { read(); }
+    host.state.rx = 128; host.state.buttons |= Input::Button::R2 | Input::Button::Square; host.state.r2 = 255;
+    read();
+    u16 contact_x = 0; std::memcpy(&contact_x, data + 60, sizeof(contact_x));
+    c.Check("guest held swipe plus attack: stable contact, no absorption, no camera", data[52] == 1 && data[64] == swipe_id &&
+                contact_x == 1660 && data[6] == 128 && data[7] == 128 && data[9] == 255 &&
+                (guest_buttons() & (Input::Button::R2 | Input::Button::Square)) == (Input::Button::R2 | Input::Button::Square) &&
+                (guest_buttons() & Input::Button::TouchPad) == 0, PadDataLine(data));
+    host.state.controls.focused = false; read();
+    c.Check("guest focus loss emits zero contacts", data[52] == 0, "");
+    host.state.controls.focused = true; read();
+    c.Check("guest focus gain cannot restore held swipe/click", data[52] == 0 && (guest_buttons() & Input::Button::TouchPad) == 0, "");
+    // Spray: the right stick aims the can and the left stick is never taken from the character.
+    // Moving the left stick ends controller-owned spray at once, so the guest's camera (right
+    // stick), its walk (left stick) and its sensors are back on that same reading.
+    host.state = {};
+    host.state.controls = {.device = 1, .connected = true, .emulate_touch = true, .emulate_motion = true};
+    read(); // the device change above re-arms with the sticks centred: this reading clears it
+    host.state.rx = 255;
+    read(); // released controls rearm
+    c.Check("guest right stick is the camera before spray", data[6] == 255, PadDataLine(data));
+    host.state.buttons = Input::Button::L3 | Input::Button::R3;
+    read(); // spray on
+    host.state.buttons = 0;
+    read();
+    c.Check("spray gives the right stick to the can", data[6] == 128 && data[7] == 128, PadDataLine(data));
+    host.state.lx = 0; host.state.ly = 0; // walking
+    read();
+    c.Check("walking out of spray returns both sticks on the same frame",
+            data[4] == 0 && data[5] == 0 && data[6] == 255, PadDataLine(data));
+    float guest_q[4];
+    std::memcpy(guest_q, data + 12, sizeof(guest_q));
+    c.Check("walking out of spray leaves no virtual pose", std::abs(guest_q[3] - 1.0f) < 1e-6f,
+            PadDataLine(data));
+    host.state = {};
+    host.state.controls.device = 2; // native sensors: neither emulation capability is enabled
+    host.state.buttons = Input::Button::TouchPad;
+    host.state.touch_num = 1; host.state.touch[0] = {321, 654, 7};
+    host.state.orientation = {.1f, .2f, .3f, .9f};
+    read();
+    c.Check("native touch and orientation pass through unchanged", data[52] == 1 && data[64] == 7 &&
+                (guest_buttons() & Input::Button::TouchPad) != 0 &&
+                std::memcmp(data + 12, &host.state.orientation, 16) == 0, PadDataLine(data));
+    Call<s32>(NativeOf("6ncge5+l5Qs"), h);
+    km.SetMenuOpen(true);
+    km.SetMenuOpen(false);
+    InstallNativeInput(cfg, nullptr, true);
+    Pad::SetGamepadTuning({.camera_sensitivity = cfg.pc.camera_sensitivity,
+                          .invert_camera_x = cfg.pc.invert_camera_x, .invert_camera_y = cfg.pc.invert_camera_y,
+                          .vibration_percent = cfg.pc.vibration,
+                          .left_deadzone = cfg.pc.left_deadzone / 100.0, .right_deadzone = cfg.pc.right_deadzone / 100.0});
+    c.Summary();
+}
+
+void TestControllerGestures(Totals& t) {
+    InputChecks c{t, "Input.gestures"};
+    Input::KeyboardMouse km;
+    km.Configure(Input::DefaultSettings()); km.AttachWindow(nullptr, true);
+    Input::GamepadSample p{.device = 1, .connected = true, .emulate_touch = true, .emulate_motion = true};
+    u64 now = 1'000'000;
+    const auto frame = [&] { now += 10'000; return km.Read(now, p); };
+    auto s = frame();
+    for (int direction = 0; direction < 4; ++direction) {
+        p.view = true; p.buttons = Input::Button::TouchPad; s = frame();
+        const u8 id = s.touch[0].id;
+        c.Check("View starts a centre contact before the click", s.touch[0].down && s.touch[0].x == 960 &&
+                    s.touch[0].y == 471 && (s.buttons & Input::Button::TouchPad) == 0, "");
+        for (int i = 0; i < 5; ++i) { s = frame(); } // 50 ms of real time: the click follows
+        c.Check("View click follows the contact after the lead", s.touch[0].id == id && s.touch[0].down &&
+                    (s.buttons & Input::Button::TouchPad) != 0, "");
+        for (int i = 0; i < 74; ++i) { s = frame(); }
+        c.Check("View hold keeps its finger and click", s.touch[0].id == id && s.touch[0].down &&
+                    (s.buttons & Input::Button::TouchPad) != 0, "");
+        p.rx = direction == 0 ? 0 : direction == 1 ? 255 : 128;
+        p.ry = direction == 2 ? 0 : direction == 3 ? 255 : 128; s = frame();
+        const u8 swipe_id = s.touch[0].id;
+        c.Check("swipe starts fresh at opposite edge, no click or camera", swipe_id != id &&
+                    s.touch[0].x == (direction == 0 ? 1660 : direction == 1 ? 260 : 960) &&
+                    s.touch[0].y == (direction == 2 ? 821 : direction == 3 ? 121 : 471) && s.suppress_gamepad_camera &&
+                    (s.buttons & Input::Button::TouchPad) == 0, "");
+        now += 115'000; s = frame(); // 125 ms since gesture start, independent of poll count
+        c.Check("half-time swipe passes through centre", s.touch[0].x == 960 && s.touch[0].y == 471 &&
+                    s.touch[0].id == swipe_id, "");
+        now += 115'000; s = frame(); // 250 ms: endpoint, even with infrequent reads
+        const u16 x = s.touch[0].x, y = s.touch[0].y;
+        c.Check("swipe reaches requested edge", s.touch[0].down && s.touch[0].id == swipe_id &&
+                    (direction == 0 ? x == 260 : direction == 1 ? x == 1660 : direction == 2 ? y == 121 : y == 821), "");
+        p.rx = p.ry = 128; p.buttons |= Input::Button::R2 | Input::Button::Square;
+        for (int i = 0; i < 50; ++i) { s = frame(); }
+        c.Check("held endpoint survives recenter and simultaneous attack without absorption", s.touch[0].down &&
+                    s.touch[0].id == swipe_id && s.touch[0].x == x && s.touch[0].y == y &&
+                    (s.buttons & Input::Button::TouchPad) == 0 &&
+                    (s.consumed_gamepad_buttons & (Input::Button::R2 | Input::Button::Square)) == 0, "");
+        p.view = false; p.buttons = 0; s = frame();
+        c.Check("View release emits contact release", !s.touch_active && !s.touch[0].down && !s.touch[1].down, "");
+    }
+    // A rapid re-press inside the click tail lands a fresh finger: the guest hold timer restarts on
+    // the new contact ID instead of reading the two presses as one continuous hold.
+    p.view = true; p.buttons = Input::Button::TouchPad; s = frame();
+    const u8 tap_id = s.touch[0].id;
+    c.Check("View press lands a centre contact before the click", s.touch[0].down && s.touch[0].x == 960 &&
+                s.touch[0].y == 471 && (s.buttons & Input::Button::TouchPad) == 0, "");
+    for (int i = 0; i < 6; ++i) { s = frame(); } // 60 ms: past the 50 ms lead
+    c.Check("the click is on after the lead", (s.buttons & Input::Button::TouchPad) != 0, "");
+    p.view = false; p.buttons = 0; s = frame(); // release: the click ends, the finger lingers
+    for (int i = 0; i < 5; ++i) { s = frame(); } // 50 ms into the 100 ms tail
+    c.Check("the released finger still lingers in the tail", s.touch[0].down && s.touch[0].id == tap_id &&
+                (s.buttons & Input::Button::TouchPad) == 0, "");
+    p.view = true; p.buttons = Input::Button::TouchPad; s = frame(); // re-press inside the tail
+    c.Check("a re-press inside the tail lands a fresh contact", s.touch[0].down && s.touch[0].id != tap_id &&
+                (s.buttons & Input::Button::TouchPad) == 0, "");
+    p.view = false; p.buttons = 0; frame();
+    p.view = true; p.buttons = Input::Button::L1 | Input::Button::TouchPad; s = frame();
+    const auto two = s.touch;
+    c.Check("two fingers have separate ids and left/right coordinates", two[0].down && two[1].down &&
+                two[0].id != two[1].id && two[0].x == 480 && two[1].x == 1440 &&
+                (s.buttons & Input::Button::TouchPad) == 0, "");
+    for (int i = 0; i < 5; ++i) { s = frame(); } // the click follows the contacts by 50 ms
+    c.Check("two contacts keep ids", s.touch[0].id == two[0].id && s.touch[1].id == two[1].id, "");
+    c.Check("two-finger click follows the contacts", (s.buttons & Input::Button::TouchPad) != 0, "");
+    p.rx = 255;
+    for (int i = 0; i < 50; ++i) { s = frame(); }
+    c.Check("two-finger drag keeps ids, spacing and valid pad bounds", s.touch[0].id == two[0].id &&
+                s.touch[1].id == two[1].id && s.touch[0].x > two[0].x &&
+                s.touch[1].x - s.touch[0].x == 960 && s.touch[1].x < 1920 && s.suppress_gamepad_camera, "");
+    p.rx = 128;
+    p.focused = false; s = frame(); c.Check("focus loss releases both contacts", !s.touch_active, "");
+    p.focused = true; s = frame();
+    c.Check("held View cannot resume on focus gain", !s.touch_active && (s.buttons & Input::Button::TouchPad) == 0, "");
+    p.view = false; p.buttons = 0; frame();
+    p.view = true; p.buttons = Input::Button::TouchPad; frame();
+    p.connected = false; s = frame(); c.Check("disconnect releases contact", !s.touch_active, "");
+    p.connected = true; s = frame(); c.Check("reconnect requires released chord", !s.touch_active, "");
+    p.view = false; p.buttons = 0; frame();
+    p.view = true; p.buttons = Input::Button::TouchPad; frame();
+    ++p.device; s = frame(); c.Check("device replacement releases contacts", !s.touch_active, "");
+    p.view = false; p.buttons = 0; frame();
+    p.buttons = Input::Button::L3 | Input::Button::R3; s = frame(); p.buttons = 0;
+    for (int i = 0; i < 40; ++i) { s = frame(); }
+    c.Check("spray reaches sideways pose", s.motion.active && std::abs(s.motion.acceleration.x) > .9f &&
+                s.suppress_gamepad_camera, "");
+    const auto angle_between = [](const Input::Quat& a, const Input::Quat& b) {
+        const double dot = double(a.x) * b.x + double(a.y) * b.y + double(a.z) * b.z + double(a.w) * b.w;
+        return 2.0 * std::acos(std::clamp(std::abs(dot), 0.0, 1.0));
+    };
+    // Right stick only, radial and quadratic: 30 deg/s at full deflection, a quarter of it at half.
+    // The left stick is walking intent and ends controller-owned spray instead of aiming.
+    const auto aim_start = s.motion.orientation;
+    p.rx = 255;
+    for (int i = 0; i < 100; ++i) { s = frame(); } // one second of real time
+    const double full_angle = angle_between(aim_start, s.motion.orientation);
+    c.Check("right stick aims the can at 30 degrees per second",
+            std::abs(full_angle - .5235987756) < .02, fmt::format("angle={}", full_angle));
+    p.rx = 128; s = frame();
+    const auto half_start = s.motion.orientation;
+    p.rx = 192; // 0.504: half deflection
+    for (int i = 0; i < 100; ++i) { s = frame(); }
+    const double half_angle = angle_between(half_start, s.motion.orientation);
+    c.Check("half deflection is a quarter speed (quadratic radial aim)",
+            half_angle > .10 && half_angle < .16, fmt::format("angle={}", half_angle));
+    p.rx = 200; p.lx = 140; s = frame(); // 0.094: noise, not walking
+    c.Check("a small left-stick drift stays in spray", s.motion.active && s.suppress_gamepad_camera, "");
+    p.lx = 255; s = frame();
+    c.Check("walking exits controller spray and returns the camera at once",
+            !s.motion.active && !s.suppress_gamepad_camera && !s.info.motion_mode, "");
+    p.lx = 128; s = frame();
+    c.Check("releasing the left stick does not re-enter spray",
+            !s.motion.active && !s.suppress_gamepad_camera, "");
+    p.rx = 128;
+    p.buttons = Input::Button::L3 | Input::Button::R3; s = frame(); p.buttons = 0; // spray back on
+    for (int i = 0; i < 40; ++i) { s = frame(); }
+    c.Check("spray can be entered again after walking out", s.motion.active && s.suppress_gamepad_camera, "");
+    p.rx = 128; p.buttons = Input::Button::Cross; s = frame();
+    c.Check("shake consumes jump", (s.consumed_gamepad_buttons & Input::Button::Cross) != 0 && s.motion.active, "");
+    p.buttons = Input::Button::R1; s = frame(); p.buttons = 0;
+    c.Check("RB keeps can sideways without a synthetic gyro spike", s.motion.active &&
+                std::abs(s.motion.acceleration.x) > .9f && s.motion.angular_velocity.x == 0 &&
+                s.motion.angular_velocity.y == 0 && s.motion.angular_velocity.z == 0, "");
+    for (int i = 0; i < 40; ++i) { s = frame(); }
+    c.Check("RB recentres can", std::abs(s.motion.orientation.y) < .01f, "");
+    // RB held before spray is entered is not a latch: the first press inside spray recentres.
+    p.rx = 255; for (int i = 0; i < 20; ++i) { s = frame(); }
+    c.Check("can aimed away before re-entry", std::abs(s.motion.orientation.y) > .01f, "");
+    p.rx = 128;
+    p.buttons = Input::Button::L3 | Input::Button::R3; s = frame(); p.buttons = 0; // spray off
+    for (int i = 0; i < 40; ++i) { s = frame(); }
+    p.buttons = Input::Button::R1; s = frame(); // RB held outside spray
+    p.buttons = Input::Button::R1 | Input::Button::L3 | Input::Button::R3; s = frame(); // spray on
+    p.buttons = Input::Button::R1;
+    for (int i = 0; i < 40; ++i) { s = frame(); }
+    c.Check("RB held into spray still recentres the can", std::abs(s.motion.orientation.y) < .01f, "");
+    p.focused = false; s = frame(); c.Check("focus loss cancels owned spray", !s.motion.active, "");
+    Input::KeyboardMouse native;
+    native.Configure(Input::DefaultSettings()); native.AttachWindow(nullptr, true);
+    p.focused = true; p.emulate_touch = p.emulate_motion = false; p.view = true;
+    p.buttons = Input::Button::L3 | Input::Button::R3 | Input::Button::TouchPad; p.rx = 255;
+    s = native.Read(now + 10'000, p);
+    c.Check("native sensors are not intercepted", !s.touch_active && !s.motion.active &&
+                !s.suppress_gamepad_camera && s.consumed_gamepad_buttons == 0, "");
+    p.view = false; p.rx = 128; p.buttons = 0; p.emulate_motion = true; p.motion_chord = false;
+    native.Read(now + 20'000, p);
+    p.buttons = Input::Button::L3 | Input::Button::R3;
+    s = native.Read(now + 30'000, p);
+    c.Check("configured settings shortcut keeps L3+R3 without toggling spray", !s.motion.active &&
+                (s.consumed_gamepad_buttons & p.buttons) == 0, "");
+    // The two-finger modifier is held continuously: releasing LB while View stays down ends the two
+    // fingers and the absorption click comes back (both reference ports drop the gesture with it).
+    Input::KeyboardMouse hold;
+    hold.Configure(Input::DefaultSettings()); hold.AttachWindow(nullptr, true);
+    Input::GamepadSample q{.device = 3, .connected = true, .emulate_touch = true, .emulate_motion = true};
+    u64 held_now = 1'000'000;
+    const auto held_step = [&] { held_now += 10'000; return hold.Read(held_now, q); };
+    q.view = true; q.buttons = Input::Button::L1 | Input::Button::TouchPad;
+    held_step();
+    for (int i = 0; i < 6; ++i) { s = held_step(); }
+    c.Check("held two fingers: both contacts and the click", s.touch[0].down && s.touch[1].down &&
+                (s.buttons & Input::Button::TouchPad) != 0, "");
+    q.buttons = Input::Button::TouchPad; s = held_step(); // LB released, View still held
+    c.Check("LB release ends the two fingers", s.touch[0].down && !s.touch[1].down, "");
+    c.Check("LB release returns to the centre contact", s.touch[0].x == 960 && s.touch[0].y == 471, "");
+    for (int i = 0; i < 6; ++i) { s = held_step(); }
+    c.Check("the absorption click comes back after LB release", (s.buttons & Input::Button::TouchPad) != 0, "");
+    // A gamepad swipe that starts while the keyboard's drag already holds the finger is timed from
+    // its own start: it does not inherit that gesture's elapsed time and jump to the endpoint.
+    Input::KeyboardMouse mixed;
+    mixed.Configure(Input::DefaultSettings()); mixed.AttachWindow(nullptr, true);
+    Input::GamepadSample m{.device = 4, .connected = true, .emulate_touch = true, .emulate_motion = true};
+    u64 mixed_now = 2'000'000;
+    const auto mixed_step = [&] { mixed_now += 10'000; return mixed.Read(mixed_now, m); };
+    mixed.OnEvent(KeyEvent(SDL_SCANCODE_T, true)); // TouchDrag held: a finger is down already
+    mixed_step(); mixed_step();
+    m.view = true; m.rx = 255; s = mixed_step(); // the gamepad's swipe starts on this reading
+    c.Check("a gamepad swipe during a keyboard drag starts at the near edge", s.touch[0].x == 260, "");
+    mixed_now += 115'000; s = mixed_step();
+    c.Check("it crosses the centre at half time", s.touch[0].x == 960, "");
+    mixed_now += 115'000; s = mixed_step();
+    c.Check("it reaches the far edge after the full time", s.touch[0].x == 1660, "");
+    c.Summary();
+}
+
 /// PC settings (docs/PC_SETTINGS_IMPLEMENTATION.md): registry, user file, service, bindings, controllers, menu model.
 void TestPcSettings(Totals& t, const App::Config& cfg) {
     std::map<std::string, std::unique_ptr<InputChecks>> groups; // stable names for InputChecks
@@ -4877,6 +5209,9 @@ int RunSelfTest(const App::Config& cfg) {
     const bool savedata_only = std::string_view(only) == "savedata";
     decltype(TestShaderFrontend(cfg)) native_groups;
     if (settings_only) {
+        TestInput(t);
+        TestPhysicalSticks(t, cfg);
+        TestControllerGestures(t);
         TestPcSettings(t, cfg);
     }
     if (savedata_only) {
@@ -4896,6 +5231,8 @@ int RunSelfTest(const App::Config& cfg) {
     TestUserService(t);
     TestPad(t);
     TestInput(t);
+    TestPhysicalSticks(t, cfg);
+    TestControllerGestures(t);
     TestPcSettings(t, cfg);
     TestSaveDataDialog(t, cfg);
     TestKernelTime(t);

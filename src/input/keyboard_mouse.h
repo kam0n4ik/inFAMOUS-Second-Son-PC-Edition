@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "base/abi.h"
+#include "input/gamepad_controls.h"
 #include "input/motion.h"
 #include "input/settings.h"
 
@@ -62,6 +63,8 @@ struct PadState {
     bool touch_active = false; // a virtual finger is on the touch pad: it wins over a real one
     std::array<Touch, 2> touch{};
     ReadInfo info;
+    u32 consumed_gamepad_buttons = 0;
+    bool suppress_gamepad_camera = false; // spray: the right stick aims the can, not the camera
 };
 
 class KeyboardMouse {
@@ -111,7 +114,9 @@ public:
     /// Main thread: every SDL event of the game window.
     EventResult OnEvent(const SDL_Event& event);
     /// Game thread: the controller now; mouse movement since the previous read is used up.
-    PadState Read(u64 now_us);
+    PadState Read(u64 now_us, const GamepadSample& gamepad = {});
+    /// Cancel controller-generated gestures on menu/overlay capture; held chords must be released to rearm.
+    void SuspendGamepad();
     /// scePadOpen: the motion pose returns to rest.
     void ResetOrientation();
 
@@ -134,6 +139,12 @@ public:
     /// TouchTwoFingers: where the two fingers rest (a quarter of the width from each side, half the height).
     static constexpr u16 kTwoFingersLeftX = kTouchWidth / 4;
     static constexpr u16 kTwoFingersRightX = kTouchWidth * 3 / 4;
+    /// Controller View click (both reference ports): the finger lands with the press, the click
+    /// follows kVirtualClickLeadUs later, is held at least kVirtualClickHoldUs and the finger
+    /// lingers kVirtualClickTailUs after it. Two fingers click after the same lead.
+    static constexpr u64 kVirtualClickLeadUs = 50'000;
+    static constexpr u64 kVirtualClickHoldUs = 50'000;
+    static constexpr u64 kVirtualClickTailUs = 100'000;
     /// `which` of the keyboard/mouse events --press pushes (no real device has this id).
     static constexpr u32 kScriptedInputId = 0x53535043; // "SSPC"
 
@@ -176,6 +187,17 @@ private:
 
     bool motion_mode_ = false;
     VirtualMotion motion_;
+    GamepadControls gamepad_controls_;
+    GamepadSample last_gamepad_;
+    bool gamepad_motion_ = false; // only controller-owned spray mode ends on controller loss
+    u64 gamepad_swipe_start_us_ = 0;
+    bool gp_drag_ = false;      // the gamepad's swipe on the previous reading (its own rising edge)
+    bool gp_click_ = false;     // a View click is playing: the finger, then the click, then its tail
+    bool gp_click_held_ = false; // the View press behind that click is still held
+    u64 gp_click_down_us_ = 0;  // when its finger landed
+    u64 gp_click_up_us_ = 0;    // when its click ends at the earliest (lead + minimum hold)
+    bool gp_two_ = false;       // the two-finger contacts are down
+    u64 gp_two_start_us_ = 0;   // when they landed: their click follows by kVirtualClickLeadUs
 
     bool drag_ = false;
     bool tap_ = false;

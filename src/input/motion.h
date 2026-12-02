@@ -42,6 +42,8 @@ public:
     void SetShake(bool on);
     /// scePadResetOrientation / scePadOpen: the current pose becomes the reference.
     void Reset();
+    /// Re-centre aim without dropping the can's current sideways pose or generating a gyro spike.
+    void Recenter();
     /// Advances the pose to `now_s` (seconds, any monotonic clock) and returns the sensors.
     MotionState Step(double now_s);
 

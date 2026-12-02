@@ -220,12 +220,37 @@ std::string KeyboardText(const Text& t, bool russian) {
     return s == t.original.c_str() ? "" : s;
 }
 
-/// A hint's `room` bytes for `style`: the game's own, or the keyboard text with zeros (if it fits).
+std::string XboxText(const Text& t, bool russian) {
+    const std::string_view key = t.key;
+    if (key == "u_stencil_sideways_controller") {
+        return russian ? "L3 + R3: режим баллончика" : "L3 + R3: toggle spray mode";
+    }
+    if (key == "u_stencil_shake_controller") {
+        return russian ? "Встряхнуть: держите A" : "Hold A to shake the can";
+    }
+    if (key == "u_brief_tilt_controller") {
+        return russian ? "RT: краска, правый стик: прицел, RB: центр" : "RT: spray, right stick: aim, RB: recenter";
+    }
+    std::string s(t.original.c_str());
+    if (russian) {
+        ReplaceAll(s, "кнопку сенсорной панели двумя пальцами", "View + LB");
+        ReplaceAll(s, "кнопку сенсорной панели", "View");
+        ReplaceAll(s, "Проведите пальцем по сенсорной панели", "Удерживайте View и отклоните правый стик");
+    } else {
+        ReplaceAll(s, "the Touch Pad Button with both thumbs", "View + LB");
+        ReplaceAll(s, "the Touch Pad Button", "View");
+        ReplaceAll(s, "Touch Pad Button", "View");
+        ReplaceAll(s, "Swipe the Touch Pad", "Hold View + right stick");
+    }
+    return s == t.original.c_str() ? "" : s;
+}
+
+/// A hint's `room` bytes for `style`: the game's own, or controller/keyboard text with zeros (if it fits).
 std::string TextBytes(const Text& t, PromptStyle style, bool russian) {
-    if (style != PromptStyle::Keyboard) {
+    if (style == PromptStyle::PlayStation) {
         return t.original;
     }
-    const std::string s = KeyboardText(t, russian);
+    const std::string s = style == PromptStyle::Xbox ? XboxText(t, russian) : KeyboardText(t, russian);
     if (s.empty() || s.size() + 1 > t.room) {
         return t.original;
     }
