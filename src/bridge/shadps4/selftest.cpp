@@ -4941,6 +4941,7 @@ void TestPhysicalSticks(Totals& t, const App::Config& cfg) {
     // stick), its walk (left stick) and its sensors are back on that same reading.
     host.state = {};
     host.state.controls = {.device = 1, .connected = true, .emulate_touch = true, .emulate_motion = true};
+    read(); // the device change above re-arms with the sticks centred: this reading clears it
     host.state.rx = 255;
     read(); // released controls rearm
     c.Check("guest right stick is the camera before spray", data[6] == 255, PadDataLine(data));
