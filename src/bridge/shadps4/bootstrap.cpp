@@ -77,6 +77,7 @@
 #include "engine/render/rain_shadows.h"
 #include "engine/render/shadow_quality.h"
 #include "engine/render/texture_quality.h"
+#include "engine/render/draw_distance.h"
 #include "engine/render/reflections.h"
 #include "engine/render/frame_trace.h"
 #include "engine/render/draw_census.h"
@@ -924,6 +925,9 @@ void RunSspcLoader(const App::Config& cfg, const std::string& guest_eboot_path,
     // the city's high-resolution texture packs (both backends; engine/render/texture_quality.h): the game's own unless
     // [Graphics] textureQuality
     Engine::Render::TextureQuality::Install(linker.GetModule(eboot_index)->Base(), cfg.pc.texture_quality);
+    // static LOD distance table scaling (both backends; engine/render/draw_distance.h): the game's own unless
+    // [Graphics] drawDistance
+    Engine::Render::DrawDistance::Install(linker.GetModule(eboot_index)->Base(), cfg.pc.draw_distance);
     // R12 rain shadows (both backends; docs/R12_RAIN_SHADOWS.md): the game's own unless [Graphics] rainShadows
     // (SSPC_RAIN_SHADOWS); diagnostics SSPC_R12_RAIN_STATS / _DIST / _HOOK
     Engine::Render::RainShadows::Install(linker.GetModule(eboot_index)->Base(), cfg.pc.rain_shadows);

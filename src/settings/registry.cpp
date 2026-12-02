@@ -161,6 +161,11 @@ constexpr Choice kTextureQualities[] = {
     {"medium", "Medium (full size on 2 nearest blocks)", "Среднее (полный размер на 2 ближайших кварталах)"},
     {"high", "High (as in the game, 4 blocks)", "Высокое (как в игре, 4 квартала)"},
 };
+constexpr Choice kDrawDistances[] = {
+    {"short", "Short (60 %)", "Близкая (60 %)"},
+    {"original", "Original (100 %)", "Исходная (100 %)"},
+    {"long", "Long (150 %)", "Дальняя (150 %)"},
+};
 constexpr Choice kUpscalers[] = {
     {"off", "Off (Render scale)", "Выключено (масштаб рендеринга)"},
     {"dlss", "NVIDIA DLSS", "NVIDIA DLSS"},
@@ -695,6 +700,19 @@ void Build(Registry& r) {
                    "Действует со следующего запуска.",
         .get = [](const Config& c, const Desc&) -> Value { return c.pc.texture_quality; },
         .set = [](Config& c, const Desc&, const Value& x) { c.pc.texture_quality = std::get<std::string>(x); },
+    });
+    v.push_back(Desc{
+        .id = "graphics.drawDistance", .table = "Graphics", .key = "drawDistance", .category = Category::Graphics,
+        .type = Type::Choice, .apply = Apply::Restart, .choices = kDrawDistances, .en = "Draw distance",
+        .ru = "Дальность прорисовки",
+        .help_en = "Scales the game's LOD distance table (21 quality steps) at start. Short (60 %) switches to simpler "
+                   "geometry closer to the camera, lowering draw work. Long (150 %) keeps higher detail farther out, "
+                   "increasing geometry and streaming work. Takes effect at the next start.",
+        .help_ru = "Масштабирует таблицу дальностей LOD игры (21 ступень качества) при запуске. «Близкая» (60 %) раньше "
+                   "переходит к упрощённой геометрии и снижает нагрузку. «Дальняя» (150 %) дольше удерживает высокую "
+                   "детализацию, увеличивая нагрузку на отрисовку и подгрузку. Действует со следующего запуска.",
+        .get = [](const Config& c, const Desc&) -> Value { return c.pc.draw_distance; },
+        .set = [](Config& c, const Desc&, const Value& x) { c.pc.draw_distance = std::get<std::string>(x); },
     });
     // (film grain: the pass and its parameter exist, but no place played so far sets it - not offered; depth of
     // field: see kMissing; R11_POSTFX.md)

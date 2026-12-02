@@ -46,6 +46,7 @@ add_library(sspc_runtime STATIC
     src/engine/render/rain_shadows.cpp
     src/engine/render/shadow_quality.cpp
     src/engine/render/texture_quality.cpp
+    src/engine/render/draw_distance.cpp
     src/engine/ui/game_menu.cpp
     src/engine/render/display_plan.cpp
     src/engine/render/render_resolution.cpp

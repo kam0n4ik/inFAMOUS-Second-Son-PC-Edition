@@ -469,6 +469,7 @@ void SettingsMenu::RebuildRows() {
         setting("graphics.renderScale");
         setting("graphics.fov");
         setting("graphics.textureQuality");
+        setting("graphics.drawDistance");
         setting("graphics.anisotropy");
         setting("graphics.antiAliasing");
         AddHeader("Frame generation", "Генерация кадров");
