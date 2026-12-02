@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "base/abi.h"
+#include "runtime/gpu/readback_window.h"
 #include "runtime/gpu/vulkan/vk_api.h"
 
 namespace SecondSon::Gpu {
@@ -153,6 +154,16 @@ public:
     /// written back as before). 0 off.
     int Lazy() const { return lazy_; }
     void DisableLazy() { lazy_ = 0; }
+    /// Workstream D (SSPC_READBACK_WINDOW_KB, 0 off): the window (bytes, power of two) around a CPU
+    /// read of kept-back memory to flush in one GPU wait (the donor's TLG_DOWNLOAD_WINDOW_KB). 0: off,
+    /// the read flushes exactly what it asks for (the pre-Workstream-D behaviour).
+    u64 ReadbackWindow() const { return readback_window_; }
+    /// The kept-back blocks of [addr, addr + size) widened to the window (identity when off); clamped
+    /// to [0, space_). The result is a superset of the input, so the bytes written back are identical —
+    /// only which blocks are flushed together changes.
+    std::pair<u64, u64> WidenReadback(u64 addr, u64 size) const {
+        return SecondSon::Gpu::WidenReadback(addr, size, readback_window_, space_);
+    }
     /// R12 lights (SSPC_R12_LIGHT_LIST_KEEP=1, mode 3 of FB-7's kept-back write-back): only blocks wholly inside the
     /// ranges registered here are kept back - the tiled lighting's per-tile light index list, written by one compute
     /// shader and read by pixel shaders through their own V# (video memory), never by the CPU (SSPC_DIAG_READ_WATCH: 0
@@ -231,6 +242,7 @@ private:
         u32 version = 0;       ///< CITY-OPT: bumped whenever pages stop being valid or the GPU writes it
     };
     int lazy_ = 0; ///< FB-7: 0 off, 1 on, 2 verify, 3 R12: only the registered GPU-only ranges (AddGpuOnlyRange)
+    u64 readback_window_ = 0; ///< Workstream D (SSPC_READBACK_WINDOW_KB): 0 off, else a power-of-two byte window
     std::vector<std::pair<u64, u64>> gpu_only_; ///< R12 mode 3: [begin, end) of the light index lists
     u64 gpu_only_heap_skips_ = 0;               ///< R12 mode 3: heap readings that left those blocks kept back
     u64 deferred_count_ = 0;

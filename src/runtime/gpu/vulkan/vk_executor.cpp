@@ -3276,6 +3276,17 @@ bool Executor::FlushKeptBack(u64 addr, u64 size, bool eager, u32 why) {
     if (!buffers_.AnyDeferred() || !Begin()) {
         return false;
     }
+    // Workstream D (SSPC_READBACK_WINDOW_KB, 0 off): a CPU read (`eager`) flushes the kept-back blocks of
+    // the whole window around it, not just the block it asked for - one GPU wait instead of one per 64 KiB
+    // block the CPU touches (the donor's TLG_DOWNLOAD_WINDOW_KB). The window is a superset, so the bytes
+    // written back are identical; only which blocks are flushed together changes.
+    if (eager && buffers_.ReadbackWindow() != 0) {
+        const auto [lo, hi] = buffers_.WidenReadback(addr, size);
+        if (hi > lo) {
+            addr = lo;
+            size = hi - lo;
+        }
+    }
     if (!buffers_.FlushDeferred(addr, size, cur_.cb, cur_.value, eager, why)) {
         return false;
     }

@@ -4,6 +4,7 @@
 #include "runtime/gpu/vulkan/vk_buffer_cache.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <bit>
 
@@ -431,6 +432,19 @@ void BufferCache::InitDiff() {
         lazy_ = 3;
         SSPC_LOG(GPU, Warning, "R12: SSPC_R12_LIGHT_LIST_KEEP=1 - the tiled lighting's per-tile light index list stays "
                                "in video memory (kept back from the host until a CPU access or a non-heap host reader)");
+    }
+    // Workstream D (SSPC_READBACK_WINDOW_KB=N, 0/absent off): a CPU read of a kept-back block (FB-7) flushes
+    // the kept-back blocks of the whole N KB window around it (the donor fork's TLG_DOWNLOAD_WINDOW_KB,
+    // HayatoG §F-7 commit 335c0b7). Scattered small GPU modifications are written back in one GPU wait instead
+    // of one per 64 KiB block the CPU touches; the bytes written back are identical, only which blocks are
+    // flushed together changes. Off: the read flushes exactly what it asks for (unchanged behaviour).
+    if (char rw[16] = {}; GetEnvironmentVariableA("SSPC_READBACK_WINDOW_KB", rw, sizeof(rw)) > 0) {
+        readback_window_ = ReadbackWindowBytes(std::strtoull(rw, nullptr, 10));
+        if (readback_window_ != 0) {
+            SSPC_LOG(GPU, Info, "native backend: SSPC_READBACK_WINDOW_KB={} - CPU reads of kept-back blocks flush the "
+                                "{} KiB window around them",
+                     rw, readback_window_ >> 10);
+        }
     }
     if (diff_pipeline_ != VK_NULL_HANDLE) {
         SSPC_LOG(GPU, Info, "native backend: buffer cache: write-backs of ranges >= {} KiB write only the words the GPU "
