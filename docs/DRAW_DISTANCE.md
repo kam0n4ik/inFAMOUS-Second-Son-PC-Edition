@@ -39,5 +39,6 @@ file all store the same `[Graphics] drawDistance` value; the user file overrides
 ## Provenance
 
 The data facts — the address, the 20-byte stride, 21 rows and the 21 original factors — are taken from
-**Liondarkz** (`liondarkz-issn_pc`, `src/view_hook.h`) and **HayatoG** (`port/src/view_hook.h`). This
+**Liondarkz** (`Liondarkz/issn_pc` `4c73f692f7ffba21e215dae0cec45aa67b52a12a`, `src/view_hook.h`) and
+**HayatoG** (`HayatoG/iss_pc` `fadf93461afe75931cb7418b5374303bddd292da`, `port/src/view_hook.h`). This
 implementation was written independently from those facts; no code was copied.
