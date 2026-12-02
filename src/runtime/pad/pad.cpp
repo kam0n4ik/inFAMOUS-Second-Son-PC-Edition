@@ -187,7 +187,11 @@ void Fill(PadData& d, s32 slot, Input::ReadInfo* info = nullptr) {
     if (physical) {
         p.buttons &= ~v.consumed_gamepad_buttons;
         if (v.suppress_gamepad_camera) {
+            // The physical stick was already merged into the virtual pad by Read (it receives the same
+            // sample), so both contributions have to go back to neutral: neutralising p alone leaves
+            // the deflected value that v carries and the merge below would keep it.
             p.rx = p.ry = 128;
+            rx = ry = 128;
         }
         Input::TuneRightStick(p.rx, p.ry, g_tuning); // the camera stick ([Gamepad]; neutral: unchanged)
         buttons |= p.buttons;
