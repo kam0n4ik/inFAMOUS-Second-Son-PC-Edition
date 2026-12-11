@@ -106,6 +106,16 @@ void DestroyImage(DeviceContext& ctx, UpscaleImage& img) {
     img = UpscaleImage{};
 }
 
+/// The upscaler's input images' size for a frame rendered at `w` x `h`: the base render size (Upscale::SetRenderSize,
+/// the quality's) when it is larger - dynamic resolution renders the top-left w x h of the same images, so the feature
+/// and its history stay - else the frame's own.
+void UpscaleInputSize(u32 w, u32 h, u32& iw, u32& ih) {
+    u32 bw = 0, bh = 0;
+    Upscale::GetRenderSize(bw, bh);
+    iw = std::max(w, bw);
+    ih = std::max(h, bh);
+}
+
 /// (Re)creates `img` as `width` x `height` `format` when it differs. `mutable_formats`: an RGBA8 image whose other
 /// RGBA8 views are made on demand (sampled only).
 bool EnsureImage(DeviceContext& ctx, UpscaleImage& img, VkFormat format, u32 width, u32 height,
@@ -355,12 +365,14 @@ void Executor::UpscaleOnTargets(const Cp::DrawDescriptor& d, const std::array<Ca
         const u32 w = u.vel_depth->layout.size.width, h = u.vel_depth->layout.size.height;
         u.frame_rw = w;
         u.frame_rh = h;
+        // the inputs' images keep the upscaler's base size (dynamic resolution renders less of it: the top-left w x h)
+        u32 iw = 0, ih = 0;
+        UpscaleInputSize(w, h, iw, ih);
         const bool ok =
-            EnsureImage(ctx_, u.depth, VK_FORMAT_R32_SFLOAT, w, h,
+            EnsureImage(ctx_, u.depth, VK_FORMAT_R32_SFLOAT, iw, ih,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         false, err) &&
-            EnsureImage(ctx_, u.motion, VK_FORMAT_R16G16_SFLOAT, u.mv_img->layout.size.width,
-                        u.mv_img->layout.size.height,
+            EnsureImage(ctx_, u.motion, VK_FORMAT_R16G16_SFLOAT, iw, ih,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         false, err);
         if (ok && u.depth_staging.size < u64{w} * h * 4) {
@@ -412,7 +424,7 @@ void Executor::UpscaleOnTargets(const Cp::DrawDescriptor& d, const std::array<Ca
                                  1, &back);
         const VkImageCopy mc{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                              .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                             .extent = {u.motion.width, u.motion.height, 1}};
+                             .extent = {w, h, 1}};
         f.vkCmdCopyImage(cur_.cb, u.mv_img->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, u.motion.image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &mc);
         Barrier(cur_.cb, u.depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -677,7 +689,10 @@ void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
         }
     }
     std::string err;
-    if (!EnsureImage(ctx_, u.color, VK_FORMAT_R8G8B8A8_UNORM, rw, rh,
+    // the inputs' images (and the feature / context) at the base size; this frame renders its top-left rw x rh
+    u32 iw = 0, ih = 0;
+    UpscaleInputSize(rw, rh, iw, ih);
+    if (!EnsureImage(ctx_, u.color, VK_FORMAT_R8G8B8A8_UNORM, iw, ih,
                      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                      false, err) ||
         !EnsureImage(ctx_, u.output, VK_FORMAT_R8G8B8A8_UNORM, out_w, out_h,
@@ -698,25 +713,26 @@ void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
         GlobalBarrier();
     }
     VkCommandBuffer cb = cur_.cb;
-    // (re)create the feature / context: sizes, quality or backend changed
-    const bool changed = u.last_w != rw || u.last_h != rh || u.last_out_w != out_w || u.last_out_h != out_h ||
+    // (re)create the feature / context: sizes, quality or backend changed (the images' size: a dynamic resolution
+    // step only renders less of them - the history stays)
+    const bool changed = u.last_w != iw || u.last_h != ih || u.last_out_w != out_w || u.last_out_h != out_h ||
                          u.last_backend != s.backend || u.last_quality != s.quality;
-    if (use_dlss && u.dlss->NeedsRecreate(rw, rh, out_w, out_h, s.quality, false, u.depth_inverted)) {
+    if (use_dlss && u.dlss->NeedsRecreate(iw, ih, out_w, out_h, s.quality, false, u.depth_inverted)) {
         if (u.last_backend != Upscale::Backend::Off) {
             f.vkDeviceWaitIdle(ctx_.Device());
             u.dlss->ReleaseFeature();
         }
-        if (!u.dlss->CreateFeature(cb, rw, rh, out_w, out_h, s.quality, false, u.depth_inverted, err)) {
+        if (!u.dlss->CreateFeature(cb, iw, ih, out_w, out_h, s.quality, false, u.depth_inverted, err)) {
             fail(err);
             u.dlss.reset();
             u.dlss_why = err;
             return;
         }
-        SSPC_LOG(GPU, Info, "[Upscale] DLSS {}x{} -> {}x{} ({})", rw, rh, out_w, out_h, Upscale::QualityName(s.quality));
+        SSPC_LOG(GPU, Info, "[Upscale] DLSS {}x{} -> {}x{} ({})", iw, ih, out_w, out_h, Upscale::QualityName(s.quality));
     }
-    if (use_fsr && u.fsr->NeedsRecreate(rw, rh, out_w, out_h, false, u.depth_inverted)) {
+    if (use_fsr && u.fsr->NeedsRecreate(iw, ih, out_w, out_h, false, u.depth_inverted)) {
         f.vkDeviceWaitIdle(ctx_.Device());
-        if (!u.fsr->CreateContext(rw, rh, out_w, out_h, false, u.depth_inverted, err)) {
+        if (!u.fsr->CreateContext(iw, ih, out_w, out_h, false, u.depth_inverted, err)) {
             fail(err);
             u.fsr.reset();
             u.fsr_why = err;
@@ -726,8 +742,8 @@ void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
     if (changed) {
         u.reset = true;
     }
-    u.last_w = rw;
-    u.last_h = rh;
+    u.last_w = iw;
+    u.last_h = ih;
     u.last_out_w = out_w;
     u.last_out_h = out_h;
     u.last_backend = s.backend;
@@ -998,7 +1014,8 @@ void Executor::UpscaleFrameGenInputs(s32 frame, CachedImage* display) {
     if (!taken) {
         return;
     }
-    const u32 rw = u.depth.width, rh = u.depth.height; // (this frame's render size)
+    // this frame's render size (the top-left part of the images with dynamic resolution)
+    const u32 rw = u.frame_rw != 0 ? u.frame_rw : u.depth.width, rh = u.frame_rh != 0 ? u.frame_rh : u.depth.height;
     Presenter::FrameGenSource src;
     src.depth = u.depth.image;
     src.motion = u.motion.image;

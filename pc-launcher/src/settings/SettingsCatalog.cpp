@@ -240,6 +240,44 @@ QList<SettingDef> Build() {
         v << d;
     }
     {
+        auto d = Def("upscaling.dynamicResolution", "Graphics", "dynamicResolution", S::Rendering, T::Choice,
+                     "Динамическое разрешение", "Dynamic resolution");
+        d.groupRu = gUpRu; d.groupEn = gUpEn;
+        d.builtinDefault = QStringLiteral("off");
+        d.needsGame = GameCaps::RenderSwitch;
+        d.requiresNot = QStringLiteral("upscaling.upscaler=off");
+        d.choices = {{"off", "Выключено", "Off"}, {"on", "Включено", "On"}};
+        Help(d, "Разрешение сцены следует за нагрузкой видеокарты: понижается шагами по 1/8, когда она не держит целевую "
+                "частоту кадров, и повышается, когда есть запас. Только с качеством ниже нативного.",
+             "The scene's render resolution follows the GPU's load: lowered in 1/8 steps when it cannot hold the target "
+             "frame rate, raised when it has headroom. Only with a quality below Native.");
+        v << d;
+    }
+    {
+        auto d = Def("upscaling.dynamicResolutionFloor", "Graphics", "dynamicResolutionFloor", S::Rendering, T::Int,
+                     "Нижняя граница разрешения", "Dynamic resolution floor");
+        d.groupRu = gUpRu; d.groupEn = gUpEn;
+        d.min = 50; d.max = 95; d.step = 5; d.unit = QStringLiteral("%");
+        d.builtinDefault = qint64(75);
+        d.needsGame = GameCaps::RenderSwitch;
+        d.requiresNot = QStringLiteral("upscaling.upscaler=off");
+        Help(d, "Насколько можно понизить разрешение, в % от разрешения качества по стороне.",
+             "The lowest render resolution, in % of the upscaling quality's per side.");
+        v << d;
+    }
+    {
+        auto d = Def("upscaling.dynamicResolutionMaxFps", "Graphics", "dynamicResolutionMaxFps", S::Rendering, T::Int,
+                     "Целевая частота кадров", "Dynamic resolution target");
+        d.groupRu = gUpRu; d.groupEn = gUpEn;
+        d.min = 30; d.max = 240; d.step = 1; d.unit = QStringLiteral("FPS");
+        d.builtinDefault = qint64(72);
+        d.needsGame = GameCaps::RenderSwitch;
+        d.requiresNot = QStringLiteral("upscaling.upscaler=off");
+        Help(d, "Частота кадров, которую удерживает динамическое разрешение (не выше ограничения и частоты дисплея).",
+             "The frame rate dynamic resolution aims for (at most the frame rate limit and the refresh rate).");
+        v << d;
+    }
+    {
         auto d = Def("upscaling.frameGeneration", "Graphics", "frameGeneration", S::Rendering, T::Choice, "Генерация кадров",
                      "Frame generation");
         d.groupRu = gUpRu; d.groupEn = gUpEn;

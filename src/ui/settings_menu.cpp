@@ -464,6 +464,9 @@ void SettingsMenu::RebuildRows() {
         setting("upscaling.upscaler");
         setting("upscaling.quality");
         setting("upscaling.sharpness");
+        setting("upscaling.dynamicResolution");
+        setting("upscaling.dynamicResolutionFloor");
+        setting("upscaling.dynamicResolutionMaxFps");
         AddInfo("Render resolution", "Разрешение рендеринга", "info.render");
         AddHeader("Picture", "Картинка");
         setting("graphics.renderScale");
@@ -1668,7 +1671,8 @@ std::string SettingsMenu::Inactive(size_t row) const {
             }
         }
     }
-    if ((d.id == "upscaling.quality" || d.id == "upscaling.sharpness" || d.id == "upscaling.frameGeneration") &&
+    if ((d.id == "upscaling.quality" || d.id == "upscaling.sharpness" || d.id == "upscaling.frameGeneration" ||
+         d.id.starts_with("upscaling.dynamicResolution")) &&
         cfg.pc.upscaler == "off" && service_.Available(d).available) {
         return std::string(T("Works with DLSS or FSR chosen as the upscaling technology.",
                              "Работает, когда выбрана технология масштабирования DLSS или FSR."));

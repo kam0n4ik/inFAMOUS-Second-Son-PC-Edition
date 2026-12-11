@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define SSPC_DLSS_BRIDGE_ABI 1
+#define SSPC_DLSS_BRIDGE_ABI 2
 
 typedef void (*SspcDlssLogFn)(int warning, const char* message);
 
@@ -49,6 +49,10 @@ typedef struct SspcDlssEvaluate {
     float mv_scale_x; // multiplies the motion vectors into render pixels (current to previous)
     float mv_scale_y;
     float pre_exposure; // 0: 1
+    // ABI 2 (dynamic resolution): this frame's rendered part, the top-left render_width x render_height of the
+    // inputs (at most the feature's input size). 0: the feature's input size.
+    uint32_t render_width;
+    uint32_t render_height;
 } SspcDlssEvaluate;
 
 typedef struct SspcDlssApi {

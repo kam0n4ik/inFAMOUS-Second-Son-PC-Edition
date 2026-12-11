@@ -38,6 +38,7 @@
 #include "runtime/gpu/cpu_sampler.h"
 #include "runtime/gpu/cp_r6_opt.h"
 #include "runtime/gpu/critical_compute.h"
+#include "runtime/gpu/dyn_res.h"
 #include "runtime/gpu/page_tracker.h"
 #include "runtime/gpu/r9/gprof.h"
 #include "runtime/gpu/parallel_cp.h"
@@ -1968,6 +1969,7 @@ void Backend::OnFlip(u64 gpu_value) {
     t.record_ns = s.record_ns;
     t.sync_ns = s.sync_wait_us * 1000;
     t.gpu_busy_ns = s.gpu_busy_ns;
+    DynRes::OnFlip(s.gpu_busy_ns, s.aq_overlap_ns); // dynamic resolution: the GPU's time against the frame's budget
     t.draws = s.draws;
     t.dispatches = s.dispatches;
     t.batches = s.batches;
