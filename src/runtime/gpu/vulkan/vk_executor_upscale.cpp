@@ -332,6 +332,39 @@ void Executor::UpscaleOnTargets(const Cp::DrawDescriptor& d, const std::array<Ca
         if (const std::string v = Env("SSPC_UPSCALE_DUMP"); !v.empty()) {
             u.dump_flip = std::strtoull(v.c_str(), nullptr, 10);
         }
+        // SSPC_DLSS_PREWARM (default on; 0 = made on first use, the old way): NGX and the DLSS feature are made now,
+        // in the first frames, not in the first gameplay frame beside the level's texture uploads (a 3.7 s stall)
+        if (s.backend == Upscale::Backend::Dlss && Env("SSPC_DLSS_PREWARM") != "0") {
+            u.tried_dlss = true;
+            const Upscale::DeviceInfo di{ctx_.Instance(), ctx_.Physical(), ctx_.Device(), Fn().vkGetInstanceProcAddr,
+                                         Fn().vkGetDeviceProcAddr, ctx_.VendorId()};
+            const u64 t0 = NowTicks();
+            u.dlss = Upscale::Dlss::Create(di, u.dlss_why);
+            if (!u.dlss) {
+                SSPC_LOG(GPU, Warning, "[Upscale] DLSS unavailable: {}", u.dlss_why);
+            } else {
+                VideoOut::BufferInfo b{};
+                s32 idx = -1;
+                u32 rw = 0, rh = 0;
+                Upscale::GetRenderSize(rw, rh);
+                std::string err;
+                if (VideoOut::NextFlipBuffer(b, idx) && b.width != 0 && b.height != 0 && rw != 0 && rh != 0) {
+                    u32 iw = 0, ih = 0;
+                    UpscaleInputSize(rw, rh, iw, ih);
+                    EndRendering();
+                    if (pending_writes_) {
+                        GlobalBarrier();
+                    }
+                    u.prewarmed = u.dlss->CreateFeature(cur_.cb, iw, ih, b.width, b.height, s.quality, false,
+                                                        u.depth_inverted, err);
+                    if (!u.prewarmed) {
+                        SSPC_LOG(GPU, Warning, "[Upscale] DLSS prewarm: {} (made on first use instead)", err);
+                    }
+                }
+                SSPC_LOG(GPU, Info, "[Upscale] DLSS prewarmed at start-up in {:.0f} ms ({})",
+                         TicksToMs(NowTicks() - t0), u.prewarmed ? "NGX and the feature" : "NGX only");
+            }
+        }
     }
     UpscaleState& u = *up_;
     const u64 flip = VideoOut::NextFlipId();
@@ -646,9 +679,31 @@ void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
         });
     };
     if (!u.snapshot_valid) {
+        // SSPC_UPSCALE_HOLD_FRAMES (default 8; 0 = the old reset): a short run of 3D frames without a velocity pass
+        // (the scene depth drawn, no menu) keeps the history instead of throwing it away; a menu, a longer run or a
+        // pause (the 250 ms gap below) still resets it
+        static const u32 hold = [] {
+            const std::string v = Env("SSPC_UPSCALE_HOLD_FRAMES");
+            return v.empty() ? 8u : static_cast<u32>(std::clamp(std::atoi(v.c_str()), 0, 120));
+        }();
+        const u64 flip = VideoOut::NextFlipId();
+        if (u.missed_flip != flip) {
+            u.missed_flip = flip;
+            ++u.missed_run;
+        }
         fail("no velocity pass in this frame (the game's own scaling)");
-        u.reset = true;
+        if (Upscale::KeepHistoryWithoutVelocity(!u.menu_open && u.scene_candidates > 0, u.missed_run, hold)) {
+            u.last_eval_ticks = NowTicks(); // (the gap check measures from the last frame shown)
+        } else {
+            u.reset = true;
+        }
         return;
+    }
+    if (u.missed_run != 0) {
+        if (!u.reset && u.held_runs++ < 8) {
+            SSPC_LOG(GPU, Info, "[Upscale] history kept across {} frame(s) without a velocity pass", u.missed_run);
+        }
+        u.missed_run = 0;
     }
     // the backend: created on first use (DLSS's NGX was prepared with the device)
     const Upscale::DeviceInfo di{ctx_.Instance(), ctx_.Physical(), ctx_.Device(), Fn().vkGetInstanceProcAddr,
@@ -718,9 +773,10 @@ void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
     const bool changed = u.last_w != iw || u.last_h != ih || u.last_out_w != out_w || u.last_out_h != out_h ||
                          u.last_backend != s.backend || u.last_quality != s.quality;
     if (use_dlss && u.dlss->NeedsRecreate(iw, ih, out_w, out_h, s.quality, false, u.depth_inverted)) {
-        if (u.last_backend != Upscale::Backend::Off) {
+        if (u.last_backend != Upscale::Backend::Off || u.prewarmed) {
             f.vkDeviceWaitIdle(ctx_.Device());
             u.dlss->ReleaseFeature();
+            u.prewarmed = false;
         }
         if (!u.dlss->CreateFeature(cb, iw, ih, out_w, out_h, s.quality, false, u.depth_inverted, err)) {
             fail(err);

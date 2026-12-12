@@ -18,4 +18,9 @@ constexpr bool IsJitteredGeometry(std::uint32_t indices, std::uint32_t instances
     const auto compare = (depth_control >> 4) & 7;
     return compare != 7 && ((depth_control & 4) != 0 || compare == 2);
 }
+// A frame shown without the upscaler (no velocity pass) keeps the temporal history when it is still the 3D scene
+// (no menu, the scene depth drawn) and the run of such frames is at most `hold` long; 0 = reset at once (old).
+constexpr bool KeepHistoryWithoutVelocity(bool scene_3d, std::uint32_t missed_run, std::uint32_t hold) {
+    return hold != 0 && scene_3d && missed_run <= hold;
+}
 }

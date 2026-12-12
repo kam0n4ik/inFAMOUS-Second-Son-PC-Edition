@@ -406,6 +406,13 @@ shadPS4 is also what the build is assembled on: its CMake target, its third-part
 
 Upscaling works on the native backend. The upscaler replaces the game's own (PS4 Pro-style) scaling pass, and the HUD is drawn afterwards at full resolution. Motion vectors, reversed depth and jitter come from the game's frame. The modes are DLSS Super Resolution, FSR 3.1 Super Resolution, FSR 3.1 Frame Generation (with the HUD kept out of generated frames) and NVIDIA Reflex. DLSS Frame Generation is not implemented (it needs an RTX 40/50).
 
+- **History continuity.** Some 3D frames have no velocity pass (for example while spraying), so they are shown with the game's own scaling. A run of up to 8 such frames (the scene depth drawn, no menu) now keeps the DLSS/FSR history instead of resetting it. A menu, a longer run or a pause over 250 ms still resets it. `SSPC_UPSCALE_HOLD_FRAMES=<n>` (0–120) sets the length; `0` is the old reset on every such frame.
+- **DLSS prewarm.** NGX and the DLSS feature are created in the first frames after start-up, not in the first gameplay frame. There they added to the level's texture uploads in one stall of up to 3.7 s. `[Upscale] DLSS prewarmed at start-up in N ms` is logged. `SSPC_DLSS_PREWARM=0` restores creation on first use.
+
+### Audio fades
+
+Volume changes and mutes from `sceAudioOutSetVolume` fade over 150 ms instead of stepping, which avoids clicks. `SSPC_AUDIO_FADE_MS=<ms>` (0–2000) sets the length; `0` is the old hard step. `SSPC_AUDIO_BACKGROUND_MUTE=1` (off by default) mutes, with the same fade, while another program's window is in front.
+
 ### Dynamic resolution
 
 `[Graphics] dynamicResolution = "on"` (default `"off"`; also in the launcher and the in-game Graphics page) lets the scene's render size follow the GPU's load. It acts only with DLSS or FSR at a quality below Native.

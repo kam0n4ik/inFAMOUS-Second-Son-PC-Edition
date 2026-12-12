@@ -73,6 +73,10 @@ struct Executor::UpscaleState {
     Upscale::Backend last_backend = Upscale::Backend::Off;
     Upscale::Quality last_quality = Upscale::Quality::Quality;
     bool reset = true;
+    u32 missed_run = 0;          ///< frames in a row shown without the upscaler (no velocity pass)
+    u64 missed_flip = ~0ull;     ///< the flip missed_run last counted
+    u32 held_runs = 0;           ///< runs bridged with the history kept (logged)
+    bool prewarmed = false;      ///< DLSS prepared at start-up (SSPC_DLSS_PREWARM)
     u64 dump_flip = ~0ull; ///< SSPC_UPSCALE_DUMP=<flip>: inputs and output of that flip's evaluation to logs\upscale
     float jitter_sign_x = 1.0f, jitter_sign_y = 1.0f;
     float mv_sign = -1.0f;    ///< the game's vectors are current minus previous in UV (measured): x -size

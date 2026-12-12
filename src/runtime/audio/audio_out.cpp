@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -26,6 +27,7 @@
 
 #include "base/abi.h"
 #include "base/log.h"
+#include "runtime/audio/gain_ramp.h"
 #include "runtime/exports.h"
 
 namespace SecondSon::Audio {
@@ -56,6 +58,31 @@ struct Range {
     s32 start, end;
 };
 constexpr Range kRanges[] = {{0, 7}, {8, 8}, {9, 12}, {13, 16}, {17, 20}, {21, 21}, {22, 22}, {23, 23}, {24, 24}};
+
+/// SSPC_AUDIO_FADE_MS (default 150; 0 = the old step): a volume change or mute fades over this long.
+u32 FadeFrames() {
+    static const u32 frames = [] {
+        char v[16] = {};
+        const DWORD n = GetEnvironmentVariableA("SSPC_AUDIO_FADE_MS", v, sizeof(v));
+        const long ms = n > 0 && n < sizeof(v) ? std::clamp(std::atol(v), 0L, 2000L) : 150L;
+        return static_cast<u32>(ms) * kRate / 1000;
+    }();
+    return frames;
+}
+
+/// SSPC_AUDIO_BACKGROUND_MUTE=1 (off by default): silent while another program's window is in front (faded).
+bool MutedInBackground() {
+    static const bool on = [] {
+        char v[4] = {};
+        return GetEnvironmentVariableA("SSPC_AUDIO_BACKGROUND_MUTE", v, sizeof(v)) == 1 && v[0] == '1';
+    }();
+    if (!on) {
+        return false;
+    }
+    DWORD pid = 0;
+    const HWND w = GetForegroundWindow();
+    return w == nullptr || (GetWindowThreadProcessId(w, &pid), pid != GetCurrentProcessId());
+}
 
 int RangeOf(s32 type) {
     switch (type) {
@@ -201,7 +228,10 @@ public:
             CloseDevice();
             return true;
         }
-        Convert(data, reinterpret_cast<float*>(out));
+        const float wanted = MutedInBackground() ? 0.0f : gain_;
+        const float from = applied_gain_;
+        applied_gain_ = GainRampEnd(from, wanted, frames_, FadeFrames());
+        Convert(data, reinterpret_cast<float*>(out), from, applied_gain_);
         render_->ReleaseBuffer(frames_, 0);
         return true;
     }
@@ -311,11 +341,12 @@ private:
         return static_cast<const s16*>(data)[at] * (1.0f / 32768.0f);
     }
 
-    void Convert(const void* data, float* out) const {
-        const float g = gain_;
+    void Convert(const void* data, float* out, float from, float to) const {
+        const float slope = (to - from) / static_cast<float>(frames_);
         if (fold_) {
             constexpr float kFront = 1.0f, kCentre = 0.7071f, kSurround = 0.7071f;
             for (u32 i = 0; i < frames_; ++i) {
+                const float g = from + slope * static_cast<float>(i + 1);
                 const float c = kCentre * Sample(data, i, 2);
                 out[i * 2 + 0] =
                     g * (kFront * Sample(data, i, 0) + c + kSurround * (Sample(data, i, 4) + Sample(data, i, 6)));
@@ -325,6 +356,7 @@ private:
             return;
         }
         for (u32 i = 0; i < frames_; ++i) {
+            const float g = from + slope * static_cast<float>(i + 1);
             for (u32 c = 0; c < out_channels_; ++c) {
                 out[i * out_channels_ + c] = g * Sample(data, i, info_.layout[c]);
             }
@@ -337,6 +369,7 @@ private:
     std::mutex mutex_;
     std::array<s32, 8> volume_{};
     float gain_ = 1.0f;
+    float applied_gain_ = 1.0f; ///< the gain the last buffer ended with (the ramp's start)
     bool closed_ = false;
     bool fold_ = false;
     bool warned_ = false;

@@ -5,6 +5,7 @@
 #include <iostream>
 #include "runtime/gpu/upscale/scene_jitter.h"
 #include "runtime/gpu/dyn_res_governor.h"
+#include "runtime/audio/gain_ramp.h"
 
 static void Check(bool ok, const char* message) {
     if (!ok) { std::cerr << "FAIL: " << message << '\n'; std::exit(1); }
@@ -95,5 +96,28 @@ int main() {
         r = none.OnWindow(15, 13.9, 6, t2 += 200);
         Check(!r.fx_step && none.Level() == 7, "dynres without effect stages steps the scene at once");
     }
-    std::cout << "PASS: upscaler scene jitter rules, dynres governor + effects first\n";
+    {
+        using SecondSon::Gpu::Upscale::KeepHistoryWithoutVelocity;
+        Check(KeepHistoryWithoutVelocity(true, 1, 8) && KeepHistoryWithoutVelocity(true, 8, 8),
+              "a short run of 3D frames without a velocity pass keeps the upscaler history");
+        Check(!KeepHistoryWithoutVelocity(true, 9, 8), "a run longer than the hold resets the history");
+        Check(!KeepHistoryWithoutVelocity(false, 1, 8), "a frame that is not the 3D scene resets the history");
+        Check(!KeepHistoryWithoutVelocity(true, 1, 0), "hold 0 is the old reset at once");
+    }
+    {
+        using SecondSon::Audio::GainRampEnd;
+        const std::uint32_t fade = 150 * 48000 / 1000, buf = 1024;
+        float g = 1.0f;
+        int buffers = 0;
+        while (g > 0.0f && buffers < 100) {
+            g = GainRampEnd(g, 0.0f, buf, fade);
+            ++buffers;
+        }
+        Check(g == 0.0f && buffers == 8, "a mute fades to silence over ~150 ms of 1024-frame buffers");
+        Check(GainRampEnd(0.0f, 0.1f, buf, fade) == 0.1f, "a small change within one buffer's step lands exactly");
+        Check(GainRampEnd(1.0f, 0.0f, buf, 0) == 0.0f, "fade 0 is the old hard step");
+        Check(GainRampEnd(0.0f, 1.0f, buf, fade) > 0.0f && GainRampEnd(0.0f, 1.0f, buf, fade) < 0.2f,
+              "an unmute ramps up, not a step");
+    }
+    std::cout << "PASS: upscaler scene jitter rules, dynres governor + effects first, upscaler history hold, audio fade\n";
 }
