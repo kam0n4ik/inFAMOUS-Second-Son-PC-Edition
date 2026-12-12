@@ -7,6 +7,9 @@
 //     level up. N starts at 3; a step down within 15 s of a step up (a step up undone) doubles it (at most 48); 60 s
 //     without such a doubling bring it back to 3;
 //   - the window after a step is not counted (its frames may have rendered at either size).
+// Effects first (SetFxStages, R2/R3-style): before the scene leaves the base size, the reduced-size effects step down
+// through their stages (fx 1..n); on the way up the scene recovers to the base first and the effects come back last.
+// An effect step up is predicted at kFxUpFactor x the time (the effects are a small share of the frame).
 #pragma once
 
 #include <algorithm>
@@ -20,6 +23,8 @@ constexpr u32 kOverWindows = 2;
 constexpr u32 kUpWindowsMin = 3, kUpWindowsMax = 48;
 constexpr double kUpHeadroom = 0.8;
 constexpr double kUndoneWithinMs = 15000.0, kUpResetAfterMs = 60000.0;
+constexpr double kFxUpFactor = 1.15;
+constexpr u32 kMaxFxStages = 2;
 
 struct Size {
     u32 width = 0, height = 0;
@@ -51,12 +56,15 @@ public:
     struct Result {
         Step step = Step::None;
         u32 level = kTopLevel;
+        u32 fx = 0;         ///< the effect stage after this window (0: the effects at their own size)
+        bool fx_step = false; ///< the step moved the effect stage, not the scene
         bool up_windows_doubled = false, up_windows_reset = false;
     };
 
     /// Back to the base size (a new base, dynamic resolution switched on).
     void Reset() {
         level_ = kTopLevel;
+        fx_ = 0;
         over_ = under_ = 0;
         up_windows_ = kUpWindowsMin;
         settle_ = false;
@@ -74,6 +82,17 @@ public:
         settle_ = true;
         return true;
     }
+    /// The effect stages available (0: none - the scene steps at once). A lower count pulls the stage in (true: it moved).
+    bool SetFxStages(u32 stages) {
+        fx_stages_ = std::min(stages, kMaxFxStages);
+        if (fx_ <= fx_stages_) {
+            return false;
+        }
+        fx_ = fx_stages_;
+        over_ = under_ = 0;
+        settle_ = true;
+        return true;
+    }
     /// One window: the GPU's mean time per frame `gpu_ms`, the budget (1000 / target FPS), the floor's level, the time.
     Result OnWindow(double gpu_ms, double budget_ms, u32 min_level, double now_ms) {
         Result r;
@@ -86,12 +105,19 @@ public:
         if (settle_) {
             settle_ = false;
             r.level = level_;
+            r.fx = fx_;
             return r;
         }
         if (gpu_ms > budget_ms) {
             under_ = 0;
-            if (++over_ >= kOverWindows && level_ > min_level) {
-                --level_;
+            const bool fx_down = fx_ < fx_stages_ && level_ == kTopLevel;
+            if (++over_ >= kOverWindows && (fx_down || level_ > min_level)) {
+                if (fx_down) {
+                    ++fx_;
+                    r.fx_step = true;
+                } else {
+                    --level_;
+                }
                 over_ = 0;
                 settle_ = true;
                 r.step = Step::Down;
@@ -106,10 +132,16 @@ public:
         } else {
             over_ = 0;
             const double k = static_cast<double>(level_), k1 = k + 1.0;
-            const double predicted = gpu_ms * (k1 * k1) / (k * k);
-            if (level_ < kTopLevel && predicted < kUpHeadroom * budget_ms) {
+            const bool fx_up = level_ == kTopLevel && fx_ > 0;
+            const double predicted = fx_up ? gpu_ms * kFxUpFactor : gpu_ms * (k1 * k1) / (k * k);
+            if ((level_ < kTopLevel || fx_up) && predicted < kUpHeadroom * budget_ms) {
                 if (++under_ >= up_windows_) {
-                    ++level_;
+                    if (fx_up) {
+                        --fx_;
+                        r.fx_step = true;
+                    } else {
+                        ++level_;
+                    }
                     under_ = 0;
                     settle_ = true;
                     has_up_ = true;
@@ -121,13 +153,15 @@ public:
             }
         }
         r.level = level_;
+        r.fx = fx_;
         return r;
     }
     u32 Level() const { return level_; }
+    u32 Fx() const { return fx_; }
     u32 UpWindows() const { return up_windows_; }
 
 private:
-    u32 level_ = kTopLevel, over_ = 0, under_ = 0, up_windows_ = kUpWindowsMin;
+    u32 level_ = kTopLevel, fx_ = 0, fx_stages_ = 0, over_ = 0, under_ = 0, up_windows_ = kUpWindowsMin;
     bool settle_ = false, has_up_ = false, has_double_ = false;
     double last_up_ms_ = 0.0, last_double_ms_ = 0.0;
 };

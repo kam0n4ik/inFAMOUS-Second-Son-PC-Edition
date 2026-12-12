@@ -4,7 +4,9 @@
 // frame against a target frame rate: down in 1/8 steps of the upscaler's base size (its quality's) while the GPU is over
 // the frame's budget, back up when there is headroom (dyn_res_governor.h). The size changes through the engine's own
 // switch (Engine::Render::RequestRenderSize, the PS4 Pro path); the upscaler keeps its feature and its history at the
-// base size and is told each frame which top-left part was rendered.
+// base size and is told each frame which top-left part was rendered. Effects first (SSPC_DYN_RES_FX=0: off): before
+// the scene steps down, the translucent particles go to the engine's half, then quarter resolution level
+// (Engine::Particles::SetDynamicReduction); on the way up they come back after the scene.
 #pragma once
 
 #include "base/abi.h"

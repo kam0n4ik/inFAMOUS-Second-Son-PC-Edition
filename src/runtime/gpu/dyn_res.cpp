@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "base/log.h"
+#include "engine/particles/smoke_quality.h"
 #include "engine/render/render_resolution.h"
 #include "engine/ui/game_menu.h"
 #include "runtime/gpu/dyn_res_governor.h"
@@ -21,6 +22,12 @@ namespace {
 
 constexpr u32 kWindowFlips = 12; ///< flips per measured window (~0.2 s at 60 FPS)
 constexpr double kGapMs = 250.0; ///< a flip this late: a loading screen or a hitch - the window is not counted
+
+bool FxEnvEnabled() {
+    char v[8]{};
+    const DWORD n = GetEnvironmentVariableA("SSPC_DYN_RES_FX", v, sizeof(v));
+    return n == 0 || n >= sizeof(v) || v[0] != '0';
+}
 
 struct State {
     std::mutex mutex;
@@ -37,11 +44,38 @@ struct State {
     bool has_last = false;
     std::chrono::steady_clock::time_point last_flip{}, t0 = std::chrono::steady_clock::now();
     Size requested; ///< the last size asked for (0: the base, as ApplyUpscaling asked)
+    bool fx_enabled = FxEnvEnabled(); ///< SSPC_DYN_RES_FX=0: no effect stages, the scene steps at once
+    u32 fx_applied = 0;     ///< the effect stage the particles were last given
 };
 
 State& S() {
     static State s;
     return s;
+}
+
+/// The effect stages: the engine's own reduced-resolution translucent particles (TranslucentParticles' level, full ->
+/// half -> quarter of the scene), as many as the player's Particle Resolution leaves.
+u32 FxStages(const State& s) {
+    if (!s.fx_enabled || !Engine::Particles::ParticleResolutionInstalled()) {
+        return 0;
+    }
+    return 2 - Engine::Particles::ParticleBaseLevel();
+}
+
+u32 FxPercent(u32 stage) {
+    return 100u >> std::min<u32>(Engine::Particles::ParticleBaseLevel() + stage, 2);
+}
+
+/// Gives the particles the governor's effect stage (the lock held).
+void ApplyFx(State& s, std::string_view why) {
+    const u32 to = s.governor.Fx();
+    if (to == s.fx_applied) {
+        return;
+    }
+    SSPC_LOG(GPU, Info, "[dynres] effects {}% -> {}% (translucent particles, the engine's own level): {}",
+             FxPercent(s.fx_applied), FxPercent(to), why);
+    Engine::Particles::SetDynamicReduction(to);
+    s.fx_applied = to;
 }
 
 u32 QueryRefreshHz() {
@@ -101,8 +135,19 @@ void Configure(bool on, u32 floor_percent, u32 max_fps) {
              "[dynres] {}: floor {} % ({}/8 per side), at most {} FPS, display {} Hz; {}", on ? "on" : "off",
              s.floor_percent, floor_level, s.max_fps, s.refresh_hz,
              s.active ? "an upscaler renders below the display size" : "waiting for an upscaler below native");
+    if (on) {
+        const u32 stages = FxStages(s);
+        SSPC_LOG(GPU, Info, "[dynres] effects first: {}", stages != 0
+                     ? fmt::format("{} stage(s), translucent particles {}% -> {}% before the scene steps down",
+                                   stages, FxPercent(0), FxPercent(stages))
+                     : !s.fx_enabled ? std::string("off (SSPC_DYN_RES_FX=0)")
+                     : Engine::Particles::ParticleResolutionInstalled()
+                         ? std::string("none (Particle Resolution is already at quarter)")
+                         : std::string("none (the particle probe is not installed)"));
+    }
     if (!s.active || s.base.width == 0) {
         s.governor.Reset();
+        ApplyFx(s, "inactive");
         return;
     }
     if (!on) {
@@ -111,8 +156,11 @@ void Configure(bool on, u32 floor_percent, u32 max_fps) {
             RequestLevel(s, "off, back to the base size");
         }
         s.governor.Reset();
+        ApplyFx(s, "off");
         return;
     }
+    s.governor.SetFxStages(FxStages(s));
+    ApplyFx(s, "the effect stages changed");
     if (s.governor.ClampTo(floor_level)) {
         RequestLevel(s, "the floor rose");
     }
@@ -124,6 +172,7 @@ void SetBase(u32 width, u32 height, bool upscaling_below_native) {
     s.base = {width, height};
     s.active = upscaling_below_native;
     s.governor.Reset(); // (ApplyUpscaling asked for the base size itself)
+    ApplyFx(s, "a new base size");
     s.requested = {};
     s.has_last = false;
     s.flips = 0;
@@ -173,6 +222,9 @@ void OnFlip(u64 gpu_busy_ns, u64 aq_overlap_ns) {
     const double fps = TargetFps(s);
     const double budget = 1000.0 / fps;
     const double now_ms = std::chrono::duration<double, std::milli>(now - s.t0).count();
+    if (s.governor.SetFxStages(FxStages(s))) {
+        ApplyFx(s, "Particle Resolution changed");
+    }
     const Governor::Result r = s.governor.OnWindow(ms, budget, FloorLevel(s.floor_percent), now_ms);
     if (r.up_windows_reset) {
         SSPC_LOG(GPU, Info, "[dynres] steady for 60 s: a step up needs {} windows again", s.governor.UpWindows());
@@ -181,7 +233,11 @@ void OnFlip(u64 gpu_busy_ns, u64 aq_overlap_ns) {
         SSPC_LOG(GPU, Info, "[dynres] a step up undone within 15 s: a step up now needs {} windows",
                  s.governor.UpWindows());
     }
-    if (r.step != Governor::Step::None) {
+    if (r.step != Governor::Step::None && r.fx_step) {
+        ApplyFx(s, r.step == Governor::Step::Down
+                       ? fmt::format("down (GPU {:.2f} ms > {:.2f} ms for {:.1f} FPS)", ms, budget, fps)
+                       : fmt::format("up (GPU {:.2f} ms, predicted under {:.2f} ms)", ms, kUpHeadroom * budget));
+    } else if (r.step != Governor::Step::None) {
         RequestLevel(s, r.step == Governor::Step::Down
                             ? fmt::format("down (GPU {:.2f} ms > {:.2f} ms for {:.1f} FPS)", ms, budget, fps)
                             : fmt::format("up (GPU {:.2f} ms, predicted under {:.2f} ms)", ms, kUpHeadroom * budget));

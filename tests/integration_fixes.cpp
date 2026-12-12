@@ -59,5 +59,41 @@ int main() {
         g.Skip();
         Check(g.ClampTo(8) && g.Level() == 8, "dynres floor raise clamps the level");
     }
-    std::cout << "PASS: upscaler scene jitter rules, dynres governor\n";
+    {
+        // effects first: two effect stages before the scene, the scene back first on the way up
+        DR::Governor g;
+        g.SetFxStages(2);
+        double t = 0;
+        auto win = [&](double ms) { t += 200; return g.OnWindow(ms, 13.9, 6, t); };
+        win(15);
+        DR::Governor::Result r = win(15);
+        Check(r.step == DR::Governor::Step::Down && r.fx_step && g.Fx() == 1 && g.Level() == 8,
+              "dynres first step down lowers the effects");
+        win(15); win(15);
+        r = win(15);
+        Check(r.fx_step && g.Fx() == 2 && g.Level() == 8, "dynres second effect stage");
+        win(15); win(15);
+        r = win(15);
+        Check(!r.fx_step && r.step == DR::Governor::Step::Down && g.Level() == 7 && g.Fx() == 2,
+              "dynres scene steps only after the effect stages");
+        win(1); // settle
+        win(1); win(1);
+        r = win(1);
+        Check(!r.fx_step && r.step == DR::Governor::Step::Up && g.Level() == 8 && g.Fx() == 2,
+              "dynres scene recovers before the effects");
+        win(1);
+        win(1); win(1);
+        r = win(1);
+        Check(r.fx_step && r.step == DR::Governor::Step::Up && g.Fx() == 1, "dynres effects come back last");
+        win(1);
+        win(12); win(12); win(12);
+        Check(g.Fx() == 1, "dynres effect step up needs 1.15x the time under 0.8x the budget");
+        Check(g.SetFxStages(0) && g.Fx() == 0, "dynres effect stages withdrawn");
+        DR::Governor none;
+        double t2 = 0;
+        none.OnWindow(15, 13.9, 6, t2 += 200);
+        r = none.OnWindow(15, 13.9, 6, t2 += 200);
+        Check(!r.fx_step && none.Level() == 7, "dynres without effect stages steps the scene at once");
+    }
+    std::cout << "PASS: upscaler scene jitter rules, dynres governor + effects first\n";
 }

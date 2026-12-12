@@ -248,9 +248,11 @@ QList<SettingDef> Build() {
         d.requiresNot = QStringLiteral("upscaling.upscaler=off");
         d.choices = {{"off", "Выключено", "Off"}, {"on", "Включено", "On"}};
         Help(d, "Разрешение сцены следует за нагрузкой видеокарты: понижается шагами по 1/8, когда она не держит целевую "
-                "частоту кадров, и повышается, когда есть запас. Только с качеством ниже нативного.",
+                "частоту кадров, и повышается, когда есть запас. Сначала понижаются эффекты (огонь и дым), потом разрешение. "
+                "Только с качеством ниже нативного.",
              "The scene's render resolution follows the GPU's load: lowered in 1/8 steps when it cannot hold the target "
-             "frame rate, raised when it has headroom. Only with a quality below Native.");
+             "frame rate, raised when it has headroom. Effects (fire and smoke) are lowered first, then resolution. Only with a "
+             "quality below Native.");
         v << d;
     }
     {

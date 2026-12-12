@@ -758,10 +758,14 @@ void Build(Registry& r) {
         .ru = "Динамическое разрешение",
         .help_en = "With DLSS or FSR below Native: the scene's render resolution follows the GPU's load - lowered in "
                    "small steps (down to the floor) when the GPU cannot hold the target frame rate, raised again when "
-                   "it has headroom. The upscaler keeps the output at the game's resolution.",
+                   "it has headroom. Effects are lowered first, then resolution: the fire and smoke particles drop to "
+                   "half, then a quarter resolution before the scene does, and come back last. The upscaler keeps "
+                   "the output at the game's resolution.",
         .help_ru = "С DLSS или FSR ниже «Нативного»: разрешение рендеринга сцены следует за нагрузкой GPU — "
                    "понижается небольшими шагами (до нижней границы), когда GPU не держит целевую частоту кадров, и "
-                   "повышается снова, когда есть запас. Апскейлер сохраняет вывод в разрешении игры.",
+                   "повышается снова, когда есть запас. Сначала понижаются эффекты, потом разрешение: частицы огня и "
+                   "дыма переходят на половинное, затем четвертное разрешение раньше сцены и возвращаются последними. "
+                   "Апскейлер сохраняет вывод в разрешении игры.",
         .why_en = "Only SecondSonPC's own GPU backend (--gpu-backend sspc) has the upscalers.",
         .why_ru = "Апскейлеры есть только в собственном графическом бэкенде SecondSonPC (--gpu-backend sspc).",
         .get = [](const Config& c, const Desc&) -> Value { return c.pc.dynamic_resolution; },
