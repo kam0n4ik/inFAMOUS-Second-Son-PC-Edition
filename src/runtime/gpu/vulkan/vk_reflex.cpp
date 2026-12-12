@@ -6,7 +6,11 @@
 #include <mutex>
 #include <vector>
 
+#include <fmt/format.h>
+#include <windows.h>
+
 #include "base/log.h"
+#include "runtime/gpu/native_videoout.h"
 #include "runtime/gpu/upscale/upscale_settings.h"
 #include "runtime/gpu/vulkan/vk_api.h"
 
@@ -37,14 +41,28 @@ void Mark(VkLatencyMarkerNV marker, u64 id) {
     Fn().vkSetLatencyMarkerNV(g_device, g_swapchain, &info);
 }
 
+bool EnvOn(const char* name) {
+    char v[4] = {};
+    return GetEnvironmentVariableA(name, v, sizeof(v)) == 1 && v[0] == '1';
+}
+
 void SetMode(bool on) {
+    // opt-in experiments (README, Reflex): SSPC_REFLEX_BOOST=1 the driver's low latency boost (higher GPU clocks while
+    // the GPU waits on the CPU, more power); SSPC_REFLEX_LIMIT=1 Reflex's own frame limiter at the frame rate limit (the
+    // game's thread sleeps before its frame instead of its finished frame waiting in VideoOut's pacer)
+    static const bool boost = EnvOn("SSPC_REFLEX_BOOST");
+    static const bool limit = EnvOn("SSPC_REFLEX_LIMIT");
+    const VideoOut::Pacing pacing = VideoOut::GetPacing();
+    const u32 interval_us = on && limit && !pacing.vblank && pacing.cap_fps != 0 ? 1'000'000u / pacing.cap_fps : 0u;
     const VkLatencySleepModeInfoNV mode{.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
                                         .lowLatencyMode = on ? VK_TRUE : VK_FALSE,
-                                        .lowLatencyBoost = VK_FALSE,
-                                        .minimumIntervalUs = 0};
+                                        .lowLatencyBoost = on && boost ? VK_TRUE : VK_FALSE,
+                                        .minimumIntervalUs = interval_us};
     const VkResult r = Fn().vkSetLatencySleepModeNV(g_device, g_swapchain, &mode);
     g_mode = on ? 1 : 0;
-    SSPC_LOG(GPU, Info, "[Reflex] low latency mode {} ({})", on ? "on" : "off", static_cast<int>(r));
+    SSPC_LOG(GPU, Info, "[Reflex] low latency mode {} ({}){}{}", on ? "on" : "off", static_cast<int>(r),
+             on && boost ? ", boost (SSPC_REFLEX_BOOST)" : "",
+             interval_us != 0 ? fmt::format(", limiter {} us (SSPC_REFLEX_LIMIT)", interval_us) : std::string());
 }
 
 /// Every 5 s: the driver's timings of the frames since the last report (under g_mutex, a swapchain attached).

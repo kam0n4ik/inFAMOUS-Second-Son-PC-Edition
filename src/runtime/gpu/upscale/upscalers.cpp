@@ -18,6 +18,7 @@
 
 #include "base/log.h"
 #include "dlss_bridge/sspc_dlss_bridge.h"
+#include "runtime/gpu/upscale/dlss_preset.h"
 
 #if defined(SSPC_HAVE_FFX_API)
 #include <ffx_api/ffx_upscale.h>
@@ -397,8 +398,25 @@ bool Dlss::CreateFeature(VkCommandBuffer cb, u32 in_w, u32 in_h, u32 out_w, u32 
                          bool inverted, std::string& why) {
     has_feature_ = false;
     // quality: 0 DLAA, 1 Quality, 2 Balanced, 3 Performance, 4 Ultra Performance (the bridge's order); preset 0 = the
-    // driver's default model for the mode
-    const SspcDlssFeature desc{in_w, in_h, out_w, out_h, static_cast<int32_t>(q), inverted ? 1 : 0, 0u, hdr ? 1 : 0};
+    // driver's default model for the mode; SSPC_DLSS_PRESET=J|K|L|M|E|F picks one (an A/B of cost and look)
+    static const u32 preset = [] {
+        char v[16] = {};
+        const DWORD k = GetEnvironmentVariableA("SSPC_DLSS_PRESET", v, sizeof(v));
+        if (k == 0 || k >= sizeof(v)) {
+            return 0u;
+        }
+        const u32 p = ParseDlssPreset(std::string_view(v, k));
+        if (p == kNoDlssPreset) {
+            SSPC_LOG(GPU, Warning, "[DLSS] SSPC_DLSS_PRESET={} is not a usable preset (J K L M E F or 0): the driver's "
+                                   "default",
+                     v);
+            return 0u;
+        }
+        SSPC_LOG(GPU, Info, "[DLSS] SSPC_DLSS_PRESET={}: render preset {} for every quality mode", v, p);
+        return p;
+    }();
+    const SspcDlssFeature desc{in_w, in_h, out_w, out_h, static_cast<int32_t>(q), inverted ? 1 : 0, preset,
+                               hdr ? 1 : 0};
     if (!g_bridge.api->CreateFeature(cb, &desc)) {
         why = "the DLSS feature could not be created";
         return false;
