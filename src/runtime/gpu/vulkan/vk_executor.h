@@ -827,6 +827,8 @@ private:
     std::vector<UpscaleSampled> up_sampled_;
     bool jitter_draw_ = false;            ///< SetDynamicState offsets this draw's viewports by the jitter
     float jitter_x_ = 0.0f, jitter_y_ = 0.0f; ///< render pixels (x right, y down)
+    bool up_ui_draw_ = false;
+    float up_ui_scale_x_ = 1.0f, up_ui_scale_y_ = 1.0f;
     u64 cb_dump_flip_ = 0; ///< SSPC_UPSCALE_CB_DUMP: this draw's constant buffers written (diagnostics)
     float lod_bias_ = 0.0f; ///< the scene draws' texture LOD bias: log2(render / output width)
     /// After the draw's targets are known: the velocity pass (snapshots of depth and motion when it ends) and whether
@@ -836,6 +838,7 @@ private:
     /// After the draw's descriptors are built: a draw into a display buffer that samples the render-size scene gets
     /// the upscaled scene in its place (recorded before the draw). The view in `images` is replaced.
     void UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color, std::vector<VkDescriptorImageInfo>& images);
+    void UpscaleUiTargets(RenderKey& key, const std::array<CachedImage*, 8>& color, CachedImage* depth);
     void UpscaleOnFlip();
     void TakeHudless(CachedImage& display);
     /// Executor::Flip, after the frame's copy: frame generation's inputs handed to the presenter's frame.

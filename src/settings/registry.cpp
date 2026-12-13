@@ -173,6 +173,10 @@ constexpr Choice kUpscaleQualities[] = {
     {"performance", "Performance (50 %)", "Производительность (50 %)"},
     {"ultra", "Ultra Performance (33 %)", "Ультрапроизводительность (33 %)"},
 };
+constexpr Choice kDynamicResolutions[] = {
+    {"off", "Off", "Выключено"},
+    {"on", "On", "Включено"},
+};
 constexpr Choice kFrameGenerations[] = {
     {"off", "Off", "Выключено"},
     {"fsr", "AMD FSR Frame Generation", "AMD FSR Frame Generation"},
@@ -745,6 +749,58 @@ void Build(Registry& r) {
         .get = [](const Config& c, const Desc&) -> Value { return static_cast<s64>(c.pc.upscale_sharpness); },
         .set = [](Config& c, const Desc&, const Value& x) {
             c.pc.upscale_sharpness = static_cast<u32>(std::get<s64>(x));
+        },
+    });
+    v.push_back(Desc{
+        .id = "upscaling.dynamicResolution", .table = "Graphics", .key = "dynamicResolution",
+        .category = Category::Upscaling, .type = Type::Choice, .apply = Apply::Live,
+        .needs = Capability::RenderScale, .choices = kDynamicResolutions, .en = "Dynamic resolution",
+        .ru = "Динамическое разрешение",
+        .help_en = "With DLSS or FSR below Native: the scene's render resolution follows the GPU's load - lowered in "
+                   "small steps (down to the floor) when the GPU cannot hold the target frame rate, raised again when "
+                   "it has headroom. Effects are lowered first, then resolution: the fire and smoke particles drop to "
+                   "half, then a quarter resolution before the scene does, and come back last. The upscaler keeps "
+                   "the output at the game's resolution.",
+        .help_ru = "С DLSS или FSR ниже «Нативного»: разрешение рендеринга сцены следует за нагрузкой GPU — "
+                   "понижается небольшими шагами (до нижней границы), когда GPU не держит целевую частоту кадров, и "
+                   "повышается снова, когда есть запас. Сначала понижаются эффекты, потом разрешение: частицы огня и "
+                   "дыма переходят на половинное, затем четвертное разрешение раньше сцены и возвращаются последними. "
+                   "Апскейлер сохраняет вывод в разрешении игры.",
+        .why_en = "Only SecondSonPC's own GPU backend (--gpu-backend sspc) has the upscalers.",
+        .why_ru = "Апскейлеры есть только в собственном графическом бэкенде SecondSonPC (--gpu-backend sspc).",
+        .get = [](const Config& c, const Desc&) -> Value { return c.pc.dynamic_resolution; },
+        .set = [](Config& c, const Desc&, const Value& x) { c.pc.dynamic_resolution = std::get<std::string>(x); },
+    });
+    v.push_back(Desc{
+        .id = "upscaling.dynamicResolutionFloor", .table = "Graphics", .key = "dynamicResolutionFloor",
+        .category = Category::Upscaling, .type = Type::Int, .apply = Apply::Live, .needs = Capability::RenderScale,
+        .min = 50, .max = 95, .ui_min = 50, .ui_max = 95, .step = 5, .unit = "%",
+        .en = "Dynamic resolution floor", .ru = "Нижняя граница динамического разрешения",
+        .help_en = "The lowest render resolution dynamic resolution may use, in % of the upscaling quality's per side "
+                   "(in 1/8 steps).",
+        .help_ru = "Самое низкое разрешение рендеринга, до которого может опуститься динамическое разрешение, в % от "
+                   "разрешения выбранного качества по стороне (шагами по 1/8).",
+        .why_en = "Only SecondSonPC's own GPU backend (--gpu-backend sspc) has the upscalers.",
+        .why_ru = "Апскейлеры есть только в собственном графическом бэкенде SecondSonPC (--gpu-backend sspc).",
+        .get = [](const Config& c, const Desc&) -> Value { return static_cast<s64>(c.pc.dynamic_resolution_floor); },
+        .set = [](Config& c, const Desc&, const Value& x) {
+            c.pc.dynamic_resolution_floor = static_cast<u32>(std::get<s64>(x));
+        },
+    });
+    v.push_back(Desc{
+        .id = "upscaling.dynamicResolutionMaxFps", .table = "Graphics", .key = "dynamicResolutionMaxFps",
+        .category = Category::Upscaling, .type = Type::Int, .apply = Apply::Live, .needs = Capability::RenderScale,
+        .min = 30, .max = 240, .ui_min = 30, .ui_max = 240, .step = 1, .unit = "FPS",
+        .en = "Dynamic resolution target", .ru = "Цель динамического разрешения",
+        .help_en = "The frame rate dynamic resolution aims for (at most the frame rate limit and the display's refresh "
+                   "rate).",
+        .help_ru = "Частота кадров, которую удерживает динамическое разрешение (не выше ограничения частоты кадров и "
+                   "частоты обновления дисплея).",
+        .why_en = "Only SecondSonPC's own GPU backend (--gpu-backend sspc) has the upscalers.",
+        .why_ru = "Апскейлеры есть только в собственном графическом бэкенде SecondSonPC (--gpu-backend sspc).",
+        .get = [](const Config& c, const Desc&) -> Value { return static_cast<s64>(c.pc.dynamic_resolution_max_fps); },
+        .set = [](Config& c, const Desc&, const Value& x) {
+            c.pc.dynamic_resolution_max_fps = static_cast<u32>(std::get<s64>(x));
         },
     });
     v.push_back(Desc{

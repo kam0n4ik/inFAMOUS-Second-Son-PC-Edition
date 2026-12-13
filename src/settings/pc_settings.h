@@ -68,6 +68,10 @@ struct PcSettings {
     std::string frame_generation = "off";    // "off" | "fsr" | "dlss"
     u32 frame_gen_multiplier = 2;            // 2 | 3 | 4 (3 and 4: DLSS Multi Frame Generation, RTX 50)
     bool reflex = true;                      // NVIDIA Reflex low latency with DLSS Frame Generation
+    // [Graphics] dynamic resolution (native backend, with DLSS / FSR below the display size; runtime/gpu/dyn_res.h)
+    std::string dynamic_resolution = "off"; // "off" | "on"
+    u32 dynamic_resolution_floor = 75;      // 50..95 % of the upscaler's render size per side
+    u32 dynamic_resolution_max_fps = 72;    // 30..240: the frame rate aimed at (within the limit and refresh rate)
 
     // [Gamepad]: a real controller (DualShock 4 and others through SDL)
     u32 vibration = 100;             // % of the motor strength the game asks for; 0 = off

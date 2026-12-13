@@ -100,6 +100,7 @@
 #include "runtime/gpu/backend.h"
 #include "runtime/gpu/cp_mode.h"
 #include "runtime/gpu/cp_shadow.h"
+#include "runtime/gpu/dyn_res.h"
 #include "runtime/gpu/frame_pacing.h"
 #include "runtime/gpu/native_backend.h"
 #include "runtime/gpu/static/static_predictor.h"
@@ -945,6 +946,8 @@ void RunSspcLoader(const App::Config& cfg, const std::string& guest_eboot_path,
             Engine::Render::SetAntiAliasing(cfg.pc.anti_aliasing); // [Graphics] antiAliasing
             Engine::Render::InstallTemporalAaControl(linker.GetModule(eboot_index)->Base());
             Engine::Render::InstallRenderSwitch(linker.GetModule(eboot_index)->Base());
+            Gpu::DynRes::Configure(cfg.pc.dynamic_resolution == "on", cfg.pc.dynamic_resolution_floor,
+                                   cfg.pc.dynamic_resolution_max_fps); // [Graphics] dynamicResolution
             Bridge::ApplyUpscaling(true);
         } else if (Gpu::Upscale::GetSettings().backend != Gpu::Upscale::Backend::Off) {
             SSPC_LOG(Loader, Warning, "Upscaling ({}) needs SecondSonPC's GPU backend (--gpu-backend sspc): off",

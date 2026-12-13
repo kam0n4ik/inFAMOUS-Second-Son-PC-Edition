@@ -79,6 +79,7 @@ TranslucentFn g_translucent = nullptr;
 u64 g_eboot = 0;
 std::atomic<s32> g_particle_level{-1}; // -1: the game's own adaptation
 std::atomic<bool> g_level_restore{false}; // back to auto after a forced level: the starting level written once
+std::atomic<u32> g_dyn_extra{0};          // dynamic resolution's effect stages: levels below the player's choice
 std::atomic<float> g_density{1.0f};
 // the probes installed (the settings thread reads them); a setting changed before (the menu opens earlier) is kept
 std::atomic<bool> g_spawn_installed{false}, g_translucent_installed{false};
@@ -103,7 +104,10 @@ u8* Ptr(const u8* address) {
 std::atomic<u64> g_translucent_calls{0};
 
 SSPC_SYSV_ABI void TranslucentProbe(u8* manager, u8* view, u32 skip_draw) {
-    const s32 level = g_particle_level.load(std::memory_order_relaxed);
+    s32 level = g_particle_level.load(std::memory_order_relaxed);
+    if (const u32 extra = g_dyn_extra.load(std::memory_order_relaxed); extra != 0) {
+        level = std::min<s32>(std::max(level, 0) + static_cast<s32>(extra), 2);
+    }
     if (reinterpret_cast<u64>(manager) == g_eboot + kParticleManager &&
         (level >= 0 || g_level_restore.exchange(false, std::memory_order_relaxed))) {
         // a forced level; back to auto: the level the game starts with (0) - its adaptation gates on GPU timers the
@@ -724,6 +728,22 @@ void SetParticleResolution(std::string_view resolution) {
     g_resolution_live.store(true, std::memory_order_relaxed);
     SSPC_LOG(Engine, Info, "Particle Resolution: '{}' (level {}){}", resolution, *level,
              g_translucent_installed.load(std::memory_order_acquire) ? "" : " - applies when installed");
+}
+
+void SetDynamicReduction(u32 extra) {
+    extra = std::min<u32>(extra, 2);
+    const u32 old = g_dyn_extra.exchange(extra, std::memory_order_relaxed);
+    if (extra == 0 && old != 0 && g_particle_level.load(std::memory_order_relaxed) < 0) {
+        g_level_restore.store(true, std::memory_order_relaxed); // (auto again: the starting level written once)
+    }
+}
+
+u32 ParticleBaseLevel() {
+    return static_cast<u32>(std::clamp(g_particle_level.load(std::memory_order_relaxed), 0, 2));
+}
+
+bool ParticleResolutionInstalled() {
+    return g_translucent_installed.load(std::memory_order_acquire);
 }
 
 bool Install(u64 eboot_base, std::string_view quality, std::string_view resolution) {

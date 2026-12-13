@@ -20,6 +20,7 @@
 #include "engine/render/rain_shadows.h"
 #include "engine/render/reflections.h"
 #include "engine/render/render_resolution.h"
+#include "runtime/gpu/dyn_res.h"
 #include "runtime/gpu/native_backend.h"
 #include "runtime/gpu/upscale/upscale_settings.h"
 #include "settings/registry.h"
@@ -75,6 +76,9 @@ void ApplyUpscaling(bool at_start) {
         SSPC_LOG(Loader, Error, "Upscaling: the render size cannot change (the switch is not installed)");
     }
     Up::SetRenderSize(rs.width, rs.height);
+    // dynamic resolution: steps below this size (only with an upscaler rendering below the display size)
+    const Engine::Render::RenderSize ds = Engine::Render::DisplaySize();
+    Gpu::DynRes::SetBase(rs.width, rs.height, upscaling && (rs.width < ds.width || rs.height < ds.height));
     if (!at_start) {
         Gpu::Native::SetFrameGen(us.frame_gen == Up::FrameGen::Fsr);
     }
@@ -191,6 +195,12 @@ void InstallSettingsHost(const App::Config& cfg, SDL_Window* window, bool test_m
                 Gpu::Upscale::ApplyConfig(c.pc.upscaler, c.pc.upscale_quality, c.pc.upscale_sharpness,
                                           c.pc.frame_generation, c.pc.frame_gen_multiplier, c.pc.reflex);
                 upscaling = true;
+            } else if (d->id == "upscaling.dynamicResolution" || d->id == "upscaling.dynamicResolutionFloor" ||
+                       d->id == "upscaling.dynamicResolutionMaxFps") {
+                if (!bridge_presenter) {
+                    Gpu::DynRes::Configure(c.pc.dynamic_resolution == "on", c.pc.dynamic_resolution_floor,
+                                           c.pc.dynamic_resolution_max_fps); // from the next window of frames
+                }
             } else if (d->category == Settings::Category::Graphics) {
                 fsr = true;
             }
