@@ -413,6 +413,10 @@ int Run(int argc, char* argv[]) {
         if (i == 1 && a == "--launcher") {
             for (int j = 2; j < argc; ++j) {
                 opt.game_args.emplace_back(argv[j]); // the rest goes to the game
+                // Edit the same settings file that Play passes to the runtime.
+                if (std::string_view(argv[j]) == "--settings" && j + 1 < argc) {
+                    opt.settings_file = std::filesystem::absolute(argv[j + 1]);
+                }
             }
             break;
         }
