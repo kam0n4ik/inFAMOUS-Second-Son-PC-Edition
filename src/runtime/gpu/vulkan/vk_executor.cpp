@@ -4226,7 +4226,7 @@ void Executor::SetDynamicState(const Cp::RegisterFile& r, const GS::GraphicsPipe
         }
     }
     DynMemo memo;
-    if (dyn_memo_on_ == 1 && !stencil_override_ && !movie_fit_ &&
+    if (dyn_memo_on_ == 1 && !stencil_override_ && !movie_fit_ && !up_ui_draw_ &&
         (dyn_memo_ab_ == 0 || (VideoOut::NextFlipId() / dyn_memo_ab_) % 2 == 1)) {
         memo.valid = true;
         memo.regs = &r;
@@ -4373,6 +4373,17 @@ void Executor::SetDynamicStateWhole(const Cp::RegisterFile& r, const GS::Graphic
         ay = std::max(ay, 0);
         vps[n] = v;
         scs[n] = {{ax, ay}, {static_cast<u32>(std::max(bx - ax, 0)), static_cast<u32>(std::max(by - ay, 0))}};
+        if (up_ui_draw_) {
+            vps[n].x *= up_ui_scale_x_;
+            vps[n].y *= up_ui_scale_y_;
+            vps[n].width *= up_ui_scale_x_;
+            vps[n].height *= up_ui_scale_y_;
+            const s32 left = static_cast<s32>(std::floor(ax * up_ui_scale_x_));
+            const s32 top = static_cast<s32>(std::floor(ay * up_ui_scale_y_));
+            const s32 right = static_cast<s32>(std::ceil(std::max(bx, ax) * up_ui_scale_x_));
+            const s32 bottom = static_cast<s32>(std::ceil(std::max(by, ay) * up_ui_scale_y_));
+            scs[n] = {{left, top}, {static_cast<u32>(right - left), static_cast<u32>(bottom - top)}};
+        }
         ++n;
     }
     if (n == 0) {
@@ -5865,7 +5876,8 @@ void Executor::RecordDraw(const Cp::DrawDescriptor& d, const PreparedCommand& pc
     target_cache_.depth_img = depth_img;
     }
     stage(stats_.t_targets);
-    UpscaleOnTargets(d, color_img, depth_img, dc); // (upscaling: the velocity pass, the display draw, jitter)
+    UpscaleOnTargets(d, color_img, depth_img, dc);
+    UpscaleUiTargets(key, color_img, depth_img);
     cb_dump_flip_ = 0;
     if (up_ && jitter_draw_) {
         static const u64 cb_from = [] {
@@ -6005,6 +6017,32 @@ void Executor::RecordDraw(const Cp::DrawDescriptor& d, const PreparedCommand& pc
     }
     stats_.t_bind += GS::FineTicks() - tb0;
     UpscaleDisplayDraw(color_img, img_infos); // (upscaling: the scene sampled by the display draw replaced)
+    static const u64 upscale_trace = [] {
+        char value[32]{};
+        GetEnvironmentVariableA("SSPC_UPSCALE_TRACE", value, sizeof(value));
+        return std::strtoull(value, nullptr, 10);
+    }();
+    if (upscale_trace != 0 && VideoOut::NextFlipId() == upscale_trace && d.index_count <= 6 && has_ps) {
+        std::string textures;
+        for (const CachedImage* texture : bound) {
+            textures += fmt::format(" {:#x}:{}x{}:{}", texture->layout.guest_address,
+                                    texture->layout.size.width, texture->layout.size.height,
+                                    static_cast<int>(texture->format));
+        }
+        SSPC_LOG(GPU, Warning, "[UpscalePass] ps {:#x} hash {:#x} rt {:#x}:{}x{}:{} depth {:#x} dc {:#x} indices {} reads{}",
+                 ps.address, ps.program != nullptr ? ps.program->id.hash.lo : 0,
+                 color_img[0] ? color_img[0]->layout.guest_address : 0, key.width, key.height,
+                 color_img[0] ? static_cast<int>(color_img[0]->format) : 0,
+                 depth_img ? depth_img->layout.guest_address : 0, dc, d.index_count, textures);
+        if (ps.program != nullptr && ps.program->id.hash.lo == 0xb3f7562b10f9863dull) {
+            for (const auto& sm : ps.plan.samplers) {
+                const auto& sd = sm.desc;
+                SSPC_LOG(GPU, Warning, "[SmokeSampler] binding {} raw {:08x} {:08x} {:08x} {:08x} mip {} min {} max {}",
+                         sm.binding, sd.raw[0], sd.raw[1], sd.raw[2], sd.raw[3], sd.MipFilter(), sd.MinLod(), sd.MaxLod());
+            }
+            SSPC_LOG(GPU, Warning, "[SmokeBlend] blend {:#x} mask {:#x}", st->targets[0].blend, st->targets[0].write_mask);
+        }
+    }
     if (!clock_labels_.empty()) {
         NoteClockLabelReads(&vs.plan, vs.address);
         if (has_ps) {
@@ -6346,7 +6384,7 @@ void Executor::RecordDraw(const Cp::DrawDescriptor& d, const PreparedCommand& pc
         for (u32 i = 0; i < key.color_count; ++i) {
             colors[i] = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
                          .imageView = key.color[i],
-                         .imageLayout = feedback_any ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                         .imageLayout = feedback_any && !up_ui_draw_ ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                          .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
                          .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
             if (color_clear[i] && key.color[i] != VK_NULL_HANDLE) {
@@ -6357,7 +6395,7 @@ void Executor::RecordDraw(const Cp::DrawDescriptor& d, const PreparedCommand& pc
         }
         VkRenderingAttachmentInfo depth{.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
                                         .imageView = key.depth,
-                                        .imageLayout = depth_layout,
+                                        .imageLayout = up_ui_draw_ ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : depth_layout,
                                         .loadOp = depth_clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
                                         .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
         depth.clearValue.depthStencil = {std::clamp(F(regs, kDbDepthClear), 0.0f, 1.0f), regs.Get(kDbStencilClear) & 0xFF};
