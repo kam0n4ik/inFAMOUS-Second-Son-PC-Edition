@@ -62,7 +62,6 @@ constexpr float kRowPitch = 35;    // between two items of a section
 constexpr float kLastRowY = 959;   // the list's last item when it is scrolled to its end
 constexpr float kThumbAtEnd = 955; // the scroll bar's thumb ends below this: the list's end is shown
 constexpr u64 kHoverRestNs = 90'000'000; // the pointer rests this long before the focus follows it
-constexpr int kMaxBurst = 6;       // d-pad presses at once before the focus is looked at again
 
 struct State {
     MenuController::Options opt;
@@ -117,6 +116,7 @@ struct State {
     int nav_rounds = 0;
     bool nav_draining = false;   // presses queued: wait for them to be read
     u64 nav_wait_seq = 0;        // then for a frame read after them
+    u64 nav_sent_ns = 0;         // bound the wait for a visible response to navigation
     float nav_last_center = -1;
     int nav_last_dir = 0;
     // the system's save data dialog (the game's Save / Load), on `overlay` while the settings menu is closed
@@ -320,7 +320,6 @@ void ApplyDisplay(SDL_Window* w, const App::Config& c, bool move_display) {
         SDL_SetWindowPosition(w, centred, centred);
     }
     if (c.fullscreen) {
-        // borderless: a window over the desktop; exclusive: the display's own mode, as the bridge sets it at start
         SDL_SetWindowFullscreenMode(w, c.exclusive_fullscreen ? SDL_GetDesktopDisplayMode(target) : nullptr);
         SDL_SetWindowFullscreen(w, true);
     }
@@ -1067,10 +1066,14 @@ bool InList(float fx, float fy) {
 
 void NavTo(float target, bool click, u32 button) {
     auto& st = S();
+    const bool pending = st.nav_active && st.nav_last_dir != 0;
     st.nav_active = true;
     st.nav_click = click;
     st.nav_button = button;
     st.nav_target = target;
+    if (pending) {
+        return; // finish observing the previous press before steering to the new target
+    }
     st.nav_rounds = 0;
     st.nav_last_dir = 0;
     st.nav_last_center = -1;
@@ -1104,6 +1107,14 @@ void NavStep() {
         return;
     }
     const float center = (row.top + row.bottom) / 2;
+    if (st.nav_last_dir != 0 && std::abs(center - st.nav_last_center) < 1.0f) {
+        // GPU readback can lag input by many frames. Repeating the press here
+        // overshoots the hovered item; wait for an actual focus change instead.
+        if (NowNs() - st.nav_sent_ns > 2'000'000'000) {
+            st.nav_active = false;
+        }
+        return;
+    }
     const float d = st.nav_target - center;
     // the list wrapped around (from its last item to its first or back): the target is past its end
     const bool wrapped = st.nav_last_center >= 0 && ((st.nav_last_dir > 0 && center < st.nav_last_center - 120) ||
@@ -1123,17 +1134,17 @@ void NavStep() {
         }
         return;
     }
-    if (++st.nav_rounds > 5) {
+    if (++st.nav_rounds > 32) {
         st.nav_active = false; // between two items (a section name): the focus stays on the nearest
         return;
     }
-    int n = static_cast<int>(std::lround(d / kRowPitch));
-    n = std::clamp(n == 0 ? (d > 0 ? 1 : -1) : n, -kMaxBurst, kMaxBurst);
+    const int n = d > 0 ? 1 : -1;
     for (int i = 0; i < std::abs(n); ++i) {
         km.MenuPress(n > 0 ? Input::Button::Down : Input::Button::Up);
     }
     st.nav_last_dir = n > 0 ? 1 : -1;
     st.nav_last_center = center;
+    st.nav_sent_ns = NowNs();
     st.nav_draining = true;
 }
 
