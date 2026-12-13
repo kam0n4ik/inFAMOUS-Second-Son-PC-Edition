@@ -212,6 +212,13 @@ SSPC_SYSV_ABI void CameraJitterProbe(u64 ctx) {
     if (mode == AaMode::T2x) {
         *reinterpret_cast<volatile s32*>(g_base + kReevaluate) = 0; // (no timer this frame: the flag is kept)
         *flag = 1;
+    } else if (mode == AaMode::Fxaa || mode == AaMode::Off) {
+        // Do not let the original routine temporarily jitter the camera and reset
+        // its temporal counters before we clear it. At 0x472810 the reevaluation
+        // is gated by the timer's OLD value; subsequent conditions only clear
+        // the flag. Prevent the window mutation, rather than undoing it afterward.
+        *reinterpret_cast<volatile s32*>(g_base + kReevaluate) = 0;
+        *flag = 0;
     }
     g_camera_jitter(ctx);
     if (mode == AaMode::Game && *flag != g_last_flag && g_switches_logged < 32) {
