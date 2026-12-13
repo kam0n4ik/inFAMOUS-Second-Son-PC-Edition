@@ -36,6 +36,10 @@ struct Executor::UpscaleState {
 
     UpscaleImage color, depth, motion, output;
     UpscaleImage sharpened; ///< the output after RCAS (DLSS with sharpness > 0)
+    UpscaleImage ui_color, ui_depth;
+    UpscaleImage* shown = nullptr;
+    CachedImage* ui_source = nullptr;
+    bool ui_logged = false;
     UpscaleImage hudless;   ///< frame generation: the display buffer after the scene, before the UI
     bool hudless_taken = false;
     u32 frame_rw = 0, frame_rh = 0; ///< this frame's render size (its velocity pass; the size changes live)
@@ -57,6 +61,8 @@ struct Executor::UpscaleState {
     u64 scene_depth_addr = 0;         ///< learned from the last velocity pass (jitter: draws with it are scene geometry)
     bool velocity_open = false;       ///< draws of the velocity pass are being recorded
     bool snapshot_valid = false;      ///< depth and motion of this frame copied
+    u64 menu_checked_flip = ~0ull;
+    bool menu_open = false;
     bool done_this_frame = false;
     bool jitter_this_frame = false; ///< the frame's scene draws were jittered (they are from the second frame on)
     u32 jitter_index = 0;
@@ -67,6 +73,10 @@ struct Executor::UpscaleState {
     Upscale::Backend last_backend = Upscale::Backend::Off;
     Upscale::Quality last_quality = Upscale::Quality::Quality;
     bool reset = true;
+    u32 missed_run = 0;          ///< frames in a row shown without the upscaler (no velocity pass)
+    u64 missed_flip = ~0ull;     ///< the flip missed_run last counted
+    u32 held_runs = 0;           ///< runs bridged with the history kept (logged)
+    bool prewarmed = false;      ///< DLSS prepared at start-up (SSPC_DLSS_PREWARM)
     u64 dump_flip = ~0ull; ///< SSPC_UPSCALE_DUMP=<flip>: inputs and output of that flip's evaluation to logs\upscale
     float jitter_sign_x = 1.0f, jitter_sign_y = 1.0f;
     float mv_sign = -1.0f;    ///< the game's vectors are current minus previous in UV (measured): x -size

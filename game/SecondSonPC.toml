@@ -95,6 +95,12 @@ sharpening = true                  # RCAS after FSR
 sharpness = 88                     # 0..100 %
 renderScale = "auto"               # the 3D scene against the resolution: "auto" (at most 1080 lines) | "50".."100"
 fov = 100                          # 80..130 %: the player camera's field of view (cut-scenes keep theirs)
+dynamicResolution = "off"          # "on": with DLSS / FSR below Native (--gpu-backend sspc) the scene's render size
+                                   # follows the GPU's time per frame (1/8 steps of the upscaling quality's size);
+                                   # effects are lowered first, then resolution: fire / smoke particles go to half,
+                                   # then quarter resolution before the scene steps (SSPC_DYN_RES_FX=0: skip that)
+dynamicResolutionFloor = 75        # 50..95 %: the lowest render size, per side, of the upscaling quality's
+dynamicResolutionMaxFps = 72       # 30..240: the frame rate aimed at (at most the frame rate limit and the refresh rate)
 
 [Gamepad]                          # real controllers (DualShock 4 and others)
 vibration = 100                    # % of the rumble the game asks for; 0 = off

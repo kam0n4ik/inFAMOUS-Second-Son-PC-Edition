@@ -211,8 +211,10 @@ int32_t Evaluate(VkCommandBuffer command, const SspcDlssEvaluate* evaluate) {
     parameters.Feature.pInOutput = &output;
     parameters.pInDepth = &depth;
     parameters.pInMotionVectors = &motion;
-    parameters.InRenderSubrectDimensions = {state.feature_desc.input_width,
-                                            state.feature_desc.input_height};
+    const uint32_t fw = state.feature_desc.input_width, fh = state.feature_desc.input_height;
+    const uint32_t rw = evaluate->render_width != 0 && evaluate->render_width < fw ? evaluate->render_width : fw;
+    const uint32_t rh = evaluate->render_height != 0 && evaluate->render_height < fh ? evaluate->render_height : fh;
+    parameters.InRenderSubrectDimensions = {rw, rh};
     parameters.InJitterOffsetX = evaluate->jitter_x;
     parameters.InJitterOffsetY = evaluate->jitter_y;
     parameters.InReset = evaluate->reset;

@@ -61,6 +61,16 @@ std::optional<s32> ParticleLevel(std::string_view resolution);
 /// A change from the settings menu: takes effect from the next frame.
 void SetParticleResolution(std::string_view resolution);
 
+/// Dynamic resolution's effect stages (runtime/gpu/dyn_res): `extra` levels below the player's choice (0: the
+/// choice itself; "auto" counts as full), at most quarter. The engine's own level switch, which the PS4 build makes
+/// between frames by itself: no target is re-created and pass 28 sizes / upsamples its target from the level.
+void SetDynamicReduction(u32 extra);
+
+/// The player's level as dynamic resolution starts from (auto / full 0, half 1, quarter 2) and whether the probe is
+/// installed (false: dynamic resolution has no effect stages).
+u32 ParticleBaseLevel();
+bool ParticleResolutionInstalled();
+
 /// The density in use (1.0 when the probe is not installed).
 float CurrentDensity();
 
