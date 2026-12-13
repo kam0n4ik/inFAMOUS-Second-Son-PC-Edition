@@ -406,6 +406,20 @@ shadPS4 is also what the build is assembled on: its CMake target, its third-part
 
 Upscaling works on the native backend. The upscaler replaces the game's own (PS4 Pro-style) scaling pass, and the HUD is drawn afterwards at full resolution. Motion vectors, reversed depth and jitter come from the game's frame. The modes are DLSS Super Resolution, FSR 3.1 Super Resolution, FSR 3.1 Frame Generation (with the HUD kept out of generated frames) and NVIDIA Reflex. DLSS Frame Generation is not implemented (it needs an RTX 40/50).
 
+### Dynamic resolution
+
+`[Graphics] dynamicResolution = "on"` (default `"off"`; also in the launcher and the in-game Graphics page) lets the scene's render size follow the GPU's load. It acts only with DLSS or FSR at a quality below Native.
+
+- **The size switch.** It uses the engine's own render-size switch (the PS4 Pro path, `RequestRenderSize`). The ladder runs in 1/8 steps per side of the upscaling quality's size, down to `dynamicResolutionFloor` (default 75 %, range 50–95).
+- **Effects first.** Effects are lowered first, then resolution. Before the scene leaves the quality's size, the fire, smoke and dust particles (the game's sorted translucent particles) step to half, then a quarter of the scene's resolution, using the engine's own reduced-resolution particle pass that the PS4 version switches to by itself under load (`TranslucentParticles` level 1 / 2). On the way up the scene recovers first and the particles come back last. The stages start from the player's *Fire and smoke resolution* (none when it is already at quarter). Nothing is re-created, so no frames are held. Each change is logged as `[dynres] effects A% -> B%`. `SSPC_DYN_RES_FX=0` skips this stage.
+  - Not covered: the engine's other reduced-size targets (the half-size and half/quarter-height classes, the 20-pixel tile class and the 1/4 … 1/64 downsample chain written by `WriteSizes`). The engine always sizes them in a fixed ratio to the scene and their shaders' UV constants were not verified, so resizing them separately could smear.
+- **The upscaler.** Its inputs and its DLSS feature / FSR context stay at the quality's size. Each frame, the upscaler is told which top-left part was rendered (DLSS `InRenderSubrectDimensions`, FSR `renderSize`), so a step does not reset its history. `sspc_dlss.dll` must be the matching build (bridge ABI 2); an older one is refused and DLSS reports unavailable.
+- **The governor.** It measures the GPU's busy time per frame over windows of 12 frames, against a target of `dynamicResolutionMaxFps` (default 72, range 30–240). The target is capped by the frame-rate limit and the display's refresh rate.
+  - It steps down after 2 windows over budget.
+  - It steps up after N windows in which the time predicted at the next size is under 0.8× the budget. N starts at 3, doubles (up to 48) when a step up is undone within 15 s, and returns to 3 after 60 s.
+  - Windows with a frame later than 250 ms (loading), with a game menu open, or without an upscaler are not counted.
+- **The log.** Each step is logged as a `[dynres]` line in `SecondSonPC.log`.
+
 ## Own shader translator
 
 SecondSonPC's GCN → SPIR-V translator lives in `src/runtime/gpu/gcn/`. It has a decoder, a control-flow graph, structurization, resource analysis with its own SRT walk, and a SPIR-V emitter. It follows the bridge's binding conventions, so its modules can be mixed with the bridge's in one pipeline. It decides per program, and a program it does not handle goes to the bridge's recompiler with the reason logged.
@@ -507,7 +521,7 @@ The PC options are in the [launcher](#launcher) and inside the game's own menu: 
 - There are eight pages: **Graphics, Display, Controls, Keys, Audio, Game, Advanced, Experiments**.
 - **Experiments** lists the runtime's switches by group: the command processor, Vulkan recording, pipelines and memory, GPU queues and frame pacing, processor threads, R10's draws from the engine's data, the system libraries, R12's particles and weather, and R12's stand tools (diagnostics, off). Each says what it does, what it measured and whether `play.cmd` or `play_experimental.cmd` turns it on. Switches that are off by default are listed too, so every one of them can be tried. The launcher's value is the default; what a player changes is saved in their settings file and applies from the next start, because those subsystems read it once at start. "Reset this page" returns to the launcher's values. The log marks every changed one with `EXPERIMENT`.
 - The window works with keyboard, mouse and gamepad navigation, with prompts for the last device used.
-- Changes apply immediately where the subsystem allows it: upscaler and quality, sharpness, frame generation, Reflex, smoke quality, particle resolution, motion blur and its strength, reflection quality, rain shadows, anisotropic filtering, anti-aliasing, vertical sync, frame-rate limit, mouse and motion settings, volume. Shadow quality and texture quality apply from the next start.
+- Changes apply immediately where the subsystem allows it: upscaler and quality, sharpness, dynamic resolution, frame generation, Reflex, smoke quality, particle resolution, motion blur and its strength, reflection quality, rain shadows, anisotropic filtering, anti-aliasing, vertical sync, frame-rate limit, mouse and motion settings, volume. Shadow quality and texture quality apply from the next start.
 - **Display**:
   - vertical sync is On (FIFO), Off (IMMEDIATE) or Off without tearing (MAILBOX);
   - the frame-rate limit is 30, 40, 50, 60, 90, 120, 144, 165, 240 or unlimited;

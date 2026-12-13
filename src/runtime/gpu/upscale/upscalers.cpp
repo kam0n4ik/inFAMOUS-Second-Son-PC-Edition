@@ -414,7 +414,8 @@ bool Dlss::Evaluate(VkCommandBuffer cb, const Inputs& in) {
     }
     const SspcDlssEvaluate e{Wrap(in.color), Wrap(in.depth), Wrap(in.motion), Wrap(in.output),
                              in.jitter_x,    in.jitter_y,    in.reset ? 1 : 0, in.frame_ms,
-                             in.mv_scale_x,  in.mv_scale_y,  1.0f};
+                             in.mv_scale_x,  in.mv_scale_y,  1.0f,
+                             in.render_width, in.render_height};
     return g_bridge.api->Evaluate(cb, &e) != 0;
 }
 

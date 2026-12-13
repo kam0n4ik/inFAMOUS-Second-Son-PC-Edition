@@ -36,6 +36,10 @@ struct Executor::UpscaleState {
 
     UpscaleImage color, depth, motion, output;
     UpscaleImage sharpened; ///< the output after RCAS (DLSS with sharpness > 0)
+    UpscaleImage ui_color, ui_depth;
+    UpscaleImage* shown = nullptr;
+    CachedImage* ui_source = nullptr;
+    bool ui_logged = false;
     UpscaleImage hudless;   ///< frame generation: the display buffer after the scene, before the UI
     bool hudless_taken = false;
     u32 frame_rw = 0, frame_rh = 0; ///< this frame's render size (its velocity pass; the size changes live)
@@ -57,6 +61,8 @@ struct Executor::UpscaleState {
     u64 scene_depth_addr = 0;         ///< learned from the last velocity pass (jitter: draws with it are scene geometry)
     bool velocity_open = false;       ///< draws of the velocity pass are being recorded
     bool snapshot_valid = false;      ///< depth and motion of this frame copied
+    u64 menu_checked_flip = ~0ull;
+    bool menu_open = false;
     bool done_this_frame = false;
     bool jitter_this_frame = false; ///< the frame's scene draws were jittered (they are from the second frame on)
     u32 jitter_index = 0;

@@ -1,4 +1,9 @@
 @echo off
+rem Reconstruct the scene with DLSS before composing the UI at output resolution.
+set "SSPC_UPSCALE_NATIVE_UI=1"
+set "SSPC_UPSCALE_JITTER=1"
+set "SSPC_UPSCALE_LOD_BIAS=-0.5"
+set "SSPC_UPSCALE_SMALL_JITTER=0"
 rem inFAMOUS: Second Son - PC Edition. Lives in the game's folder (the one with eboot.bin) next to SecondSonPC.exe.
 rem Starts the game with every measured improvement that is on for players (README.md, Performance):
 rem the native command processor preset, the city preset, the second Vulkan recording thread and its batching,

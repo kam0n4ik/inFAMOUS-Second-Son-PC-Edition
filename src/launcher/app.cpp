@@ -119,7 +119,8 @@ const std::vector<std::string_view> kSectionIds[kSecCount] = {
     {"display.fullscreen", "display.fullscreenMode", "display.width", "display.height", "display.monitor",
      "display.presentMode", "display.frameRateLimit", "display.showFps", "display.resolution", "display.aspectRatio",
      "display.hudSafeArea", "display.hudArea"},
-    {"upscaling.upscaler", "upscaling.quality", "upscaling.sharpness", "graphics.renderScale",
+    {"upscaling.upscaler", "upscaling.quality", "upscaling.sharpness", "upscaling.dynamicResolution",
+     "upscaling.dynamicResolutionFloor", "upscaling.dynamicResolutionMaxFps", "graphics.renderScale",
      "upscaling.frameGeneration", "upscaling.frameGenMultiplier", "upscaling.reflex", "graphics.fov",
      "graphics.reflectionQuality", "graphics.anisotropy", "graphics.antiAliasing", "graphics.shadowQuality",
      "graphics.textureQuality"},
@@ -1309,6 +1310,24 @@ struct LauncherApp::Impl {
                                        "Контрастно-адаптивная резкость (AMD RCAS) после масштабирования. 0 — без неё.",
                                        0, 100, 5, [](double v) { return fmt::format("{:.0f} %", v); },
                                        up ? "" : "Сначала выберите DLSS или FSR."));
+            const bool dyn = up && Sv("upscaling.dynamicResolution") == "on";
+            g.items.push_back(SelectRow("upscaling.dynamicResolution", "Динамическое разрешение",
+                                        "Разрешение сцены следует за нагрузкой видеокарты: понижается шагами по 1/8, "
+                                        "когда она не держит целевую частоту кадров, и повышается, когда есть запас. "
+                                        "Сначала понижаются эффекты (огонь и дым), потом разрешение. "
+                                        "Только с «Качеством» ниже нативного.",
+                                        up ? "" : "Сначала выберите DLSS или FSR."));
+            g.items.push_back(RangeRow("upscaling.dynamicResolutionFloor", "Нижняя граница разрешения",
+                                       "Насколько можно понизить разрешение, в % от разрешения «Качества» по стороне.",
+                                       50, 95, 5, [](double v) { return fmt::format("{:.0f} %", v); },
+                                       !up ? "Сначала выберите DLSS или FSR."
+                                           : dyn ? "" : "Сначала включите динамическое разрешение."));
+            g.items.push_back(RangeRow("upscaling.dynamicResolutionMaxFps", "Целевая частота кадров",
+                                       "Частота, которую удерживает динамическое разрешение (не выше ограничения "
+                                       "частоты кадров и частоты обновления дисплея).",
+                                       30, 240, 1, [](double v) { return fmt::format("{:.0f} FPS", v); },
+                                       !up ? "Сначала выберите DLSS или FSR."
+                                           : dyn ? "" : "Сначала включите динамическое разрешение."));
             g.items.push_back(SelectRow("graphics.renderScale", "Масштаб рендеринга",
                                         "Разрешение 3D-сцены относительно разрешения игры. «Автоматически» — не больше "
                                         "1080 строк, как на PS4.",

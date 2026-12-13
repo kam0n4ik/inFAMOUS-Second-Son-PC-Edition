@@ -11,13 +11,14 @@
 //   tone mapping + SMAA T2x / FXAA (pass 32)    the finished scene, RGBA8 at render size
 //   UI (pass 34)                                draws into that scene with the scene depth target, which it overwrites
 //   post                                         the display buffer: the scene sampled and scaled, then the UI on top
-// So: depth and motion are copied when the velocity pass ends (before the UI pass changes the depth), and at the first
-// draw into a display buffer that samples a render-size scene the upscaler runs on the scene, its output (display
-// size) sampled by that draw in place of the scene - the game's own scaling replaced, its UI drawn over the result at
-// full resolution. Scene geometry (draws with the scene depth before the velocity pass, not full-screen passes) gets a
+// Depth and motion are copied when the velocity pass ends. SSPC_UPSCALE_NATIVE_UI evaluates before pass 34 and
+// redirects its attachments, viewports and scissors to display resolution. The final display draw samples that
+// composition. The legacy display-time evaluation includes pass 34's text in temporal history and can ghost it.
+// Scene geometry (draws with the scene depth before the velocity pass, not full-screen passes) gets a
 // sub-pixel viewport offset (Halton 2,3) that the upscaler is told about; the velocity pass itself is not jittered (the
 // game's motion carries no jitter).
 #include "runtime/gpu/vulkan/vk_executor_upscale.h"
+#include "runtime/gpu/upscale/scene_jitter.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,6 +35,7 @@
 #include "runtime/gpu/vulkan/vk_image_cache.h"
 #include "runtime/gpu/vulkan/vk_presenter.h"
 #include "engine/guest_hooks.h"
+#include "engine/ui/game_menu.h"
 
 namespace SecondSon::Gpu::Vk {
 
@@ -104,10 +106,21 @@ void DestroyImage(DeviceContext& ctx, UpscaleImage& img) {
     img = UpscaleImage{};
 }
 
+/// The upscaler's input images' size for a frame rendered at `w` x `h`: the base render size (Upscale::SetRenderSize,
+/// the quality's) when it is larger - dynamic resolution renders the top-left w x h of the same images, so the feature
+/// and its history stay - else the frame's own.
+void UpscaleInputSize(u32 w, u32 h, u32& iw, u32& ih) {
+    u32 bw = 0, bh = 0;
+    Upscale::GetRenderSize(bw, bh);
+    iw = std::max(w, bw);
+    ih = std::max(h, bh);
+}
+
 /// (Re)creates `img` as `width` x `height` `format` when it differs. `mutable_formats`: an RGBA8 image whose other
 /// RGBA8 views are made on demand (sampled only).
 bool EnsureImage(DeviceContext& ctx, UpscaleImage& img, VkFormat format, u32 width, u32 height,
-                 VkImageUsageFlags usage, bool mutable_formats, std::string& error) {
+                 VkImageUsageFlags usage, bool mutable_formats, std::string& error,
+                 VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT) {
     if (img.image != VK_NULL_HANDLE && img.format == format && img.width == width && img.height == height) {
         return true;
     }
@@ -152,7 +165,7 @@ bool EnsureImage(DeviceContext& ctx, UpscaleImage& img, VkFormat format, u32 wid
                                    .image = img.image,
                                    .viewType = VK_IMAGE_VIEW_TYPE_2D,
                                    .format = format,
-                                   .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+                                   .subresourceRange = {aspect, 0, 1, 0, 1}};
     if (f.vkCreateImageView(ctx.Device(), &vi, nullptr, &img.view) != VK_SUCCESS) {
         error = "vkCreateImageView";
         DestroyImage(ctx, img);
@@ -255,6 +268,8 @@ Executor::UpscaleState::~UpscaleState() {
     DestroyImage(ctx, motion);
     DestroyImage(ctx, output);
     DestroyImage(ctx, sharpened);
+    DestroyImage(ctx, ui_color);
+    DestroyImage(ctx, ui_depth);
     DestroyBuffer(ctx, depth_staging);
     if (rcas_pipeline != VK_NULL_HANDLE) {
         Fn().vkDestroyPipeline(ctx.Device(), rcas_pipeline, nullptr);
@@ -286,6 +301,7 @@ void Executor::InvalidateBoundState() {
 void Executor::UpscaleOnTargets(const Cp::DrawDescriptor& d, const std::array<CachedImage*, 8>& color,
                                 CachedImage* depth, u32 depth_control) {
     jitter_draw_ = false;
+    up_ui_draw_ = false;
     up_display_draw_ = false;
     // SSPC_CITY_HOT_LOCKS=1 (SSPC_CITY_PERFORMANCE; docs/CITY_PERFORMANCE.md): upscaling off is seen without copying
     // the settings under their lock at each draw
@@ -318,7 +334,21 @@ void Executor::UpscaleOnTargets(const Cp::DrawDescriptor& d, const std::array<Ca
         }
     }
     UpscaleState& u = *up_;
+    const u64 flip = VideoOut::NextFlipId();
+    if (u.menu_checked_flip != flip) {
+        u.menu_checked_flip = flip;
+        const bool menu = Engine::GameMenu::Current().open > 0;
+        if (menu != u.menu_open) u.reset = true;
+        u.menu_open = menu;
+    }
     CachedImage* c0 = color[0];
+    static const u64 trace_flip = std::strtoull(Env("SSPC_UPSCALE_TRACE").c_str(), nullptr, 10);
+    if (trace_flip != 0 && VideoOut::NextFlipId() == trace_flip && u.snapshot_valid) {
+        SSPC_LOG(GPU, Warning, "[UpscaleTrace] pass {} indices {} rt {:#x} {}x{} fmt {} depth {:#x}",
+                 d.engine_pass, d.index_count, c0 ? c0->layout.guest_address : 0,
+                 c0 ? c0->layout.size.width : 0, c0 ? c0->layout.size.height : 0,
+                 c0 ? static_cast<int>(c0->format) : 0, depth ? depth->layout.guest_address : 0);
+    }
     // the velocity pass: its draws write an RG16F target of the scene's size and test the scene depth
     if (c0 != nullptr && c0->format == VK_FORMAT_R16G16_SFLOAT && depth != nullptr &&
         c0->layout.size.width == depth->layout.size.width && c0->layout.size.height == depth->layout.size.height) {
@@ -335,12 +365,14 @@ void Executor::UpscaleOnTargets(const Cp::DrawDescriptor& d, const std::array<Ca
         const u32 w = u.vel_depth->layout.size.width, h = u.vel_depth->layout.size.height;
         u.frame_rw = w;
         u.frame_rh = h;
+        // the inputs' images keep the upscaler's base size (dynamic resolution renders less of it: the top-left w x h)
+        u32 iw = 0, ih = 0;
+        UpscaleInputSize(w, h, iw, ih);
         const bool ok =
-            EnsureImage(ctx_, u.depth, VK_FORMAT_R32_SFLOAT, w, h,
+            EnsureImage(ctx_, u.depth, VK_FORMAT_R32_SFLOAT, iw, ih,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         false, err) &&
-            EnsureImage(ctx_, u.motion, VK_FORMAT_R16G16_SFLOAT, u.mv_img->layout.size.width,
-                        u.mv_img->layout.size.height,
+            EnsureImage(ctx_, u.motion, VK_FORMAT_R16G16_SFLOAT, iw, ih,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         false, err);
         if (ok && u.depth_staging.size < u64{w} * h * 4) {
@@ -392,7 +424,7 @@ void Executor::UpscaleOnTargets(const Cp::DrawDescriptor& d, const std::array<Ca
                                  1, &back);
         const VkImageCopy mc{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                              .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                             .extent = {u.motion.width, u.motion.height, 1}};
+                             .extent = {w, h, 1}};
         f.vkCmdCopyImage(cur_.cb, u.mv_img->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, u.motion.image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &mc);
         Barrier(cur_.cb, u.depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -408,7 +440,7 @@ void Executor::UpscaleOnTargets(const Cp::DrawDescriptor& d, const std::array<Ca
             // frame generation: the frame as the upscaled scene left it, before this first UI draw
             TakeHudless(*c0);
         }
-        up_display_draw_ = !u.done_this_frame;
+        up_display_draw_ = !u.done_this_frame || u.ui_source != nullptr;
         up_sampled_.clear();
         return;
     }
@@ -417,8 +449,16 @@ void Executor::UpscaleOnTargets(const Cp::DrawDescriptor& d, const std::array<Ca
     if (depth != nullptr && !u.snapshot_valid && depth->layout.guest_address == u.scene_depth_addr) {
         ++u.scene_candidates;
     }
-    if (s.jitter && depth != nullptr && !u.snapshot_valid && depth->layout.guest_address == u.scene_depth_addr &&
-        ((depth_control >> 1) & 1) != 0 && (d.indirect || d.index_count > 6 || d.instance_count > 1)) {
+    static const bool small_jitter = Env("SSPC_UPSCALE_SMALL_JITTER") != "0";
+    const bool geometry = small_jitter
+        ? Upscale::IsJitteredGeometry(d.index_count, d.instance_count, d.indirect, depth_control)
+        : (depth_control & 2) != 0 && (d.indirect || d.index_count > 6 || d.instance_count > 1);
+    // Some scenes keep the scene depth attachment but omit the velocity/resolve
+    // pass (for example spraying). Jitter would then reach the screen directly.
+    // Require a successful resolve in the preceding frame; on re-entry the first
+    // resolve receives zero jitter and primes subsequent reconstructed frames.
+    if (s.jitter && u.flip_done && !u.menu_open && depth != nullptr && !u.snapshot_valid &&
+        depth->layout.guest_address == u.scene_depth_addr && geometry) {
         ++u.jittered_draws;
         jitter_draw_ = true;
         jitter_x_ = u.frame_jx;
@@ -427,8 +467,125 @@ void Executor::UpscaleOnTargets(const Cp::DrawDescriptor& d, const std::array<Ca
         // textures of the scene at the output's detail: the upscaler rebuilds it from the jittered samples
         lod_bias_ = u.last_out_w > rw && rw != 0 ? std::log2(static_cast<float>(rw) / static_cast<float>(u.last_out_w))
                                                  : 0.0f;
+        static const float bias_override = [] {
+            const std::string value = Env("SSPC_UPSCALE_LOD_BIAS");
+            if (value.empty()) return 1.0f; // automatic
+            const float bias = static_cast<float>(std::atof(value.c_str()));
+            return std::isfinite(bias) ? std::clamp(bias, -2.0f, 0.0f) : 1.0f;
+        }();
+        // Limit negative bias without adding sharpening when render and output sizes match.
+        if (bias_override <= 0.0f) lod_bias_ = std::max(lod_bias_, bias_override);
+        // Diagnostic candidate, not a fix for the scrolling intro's smoke overlay.
+        static const bool materials_only = Env("SSPC_UPSCALE_MATERIAL_LOD_ONLY") == "1";
+        const u32 color_targets = static_cast<u32>(std::count_if(color.begin(), color.end(),
+            [](const CachedImage* target) { return target != nullptr; }));
+        if (materials_only && !Upscale::UsesMaterialLodBias(color_targets)) lod_bias_ = 0.0f;
         u.jitter_this_frame = true;
     }
+}
+
+void Executor::UpscaleUiTargets(RenderKey& key, const std::array<CachedImage*, 8>& color, CachedImage* depth) {
+    // Opt-in until gameplay, menus, subtitles and resolution changes have been checked.
+    static const bool enabled = Env("SSPC_UPSCALE_NATIVE_UI") == "1";
+    if (!enabled || !Upscale::BackendOn() || !up_ || !up_->snapshot_valid) return;
+    // Frame generation's HUD-less capture still follows the legacy display pass. Keep
+    // that path until it can consume the separate composition without a stale HUD-less frame.
+    if (presenter_ != nullptr && presenter_->FrameGenActive()) return;
+    UpscaleState& u = *up_;
+    CachedImage* c = color[0];
+    // Depth/stencil-only UI masks must follow the redirected colour draws as well.
+    const bool mask = u.ui_source != nullptr && key.color_count == 0 && depth != nullptr &&
+                      depth->layout.guest_address == u.scene_depth_addr;
+    if (!mask && (c == nullptr || key.color_count != 1)) return;
+    if (u.ui_source == nullptr) {
+        // Measured EU v1.07 boundary: tone mapping/AA writes RGBA8 without depth, then UI
+        // reattaches the scene depth. Never trigger on HDR particles, offscreen UI or the display.
+        if (u.done_this_frame || depth == nullptr ||
+            (depth->format != VK_FORMAT_D32_SFLOAT && depth->format != VK_FORMAT_D32_SFLOAT_S8_UINT) ||
+            depth->layout.guest_address != u.scene_depth_addr ||
+            (c->format != VK_FORMAT_R8G8B8A8_UNORM && c->format != VK_FORMAT_R8G8B8A8_SRGB) ||
+            c->layout.size.width != u.frame_rw || c->layout.size.height != u.frame_rh ||
+            VideoOut::IsDisplayBuffer(c->layout.guest_address)) return;
+        VkFormatProperties props{};
+        Fn().vkGetPhysicalDeviceFormatProperties(ctx_.Physical(), depth->format, &props);
+        const auto blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+        if ((props.optimalTilingFeatures & blit) != blit) return;
+        VideoOut::BufferInfo display{};
+        s32 index = -1;
+        if (!VideoOut::NextFlipBuffer(display, index) || display.width == 0 || display.height == 0) return;
+        std::string error;
+        if (!EnsureImage(ctx_, u.ui_color, c->format, display.width, display.height,
+                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, true, error) ||
+            !EnsureImage(ctx_, u.ui_depth, depth->format, display.width, display.height,
+                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                         false, error, depth->aspect)) return;
+        // Evaluate the finished scene before the first UI draw. No descriptors are bound yet.
+        up_display_draw_ = true;
+        up_sampled_.clear();
+        up_sampled_.push_back({c, VK_NULL_HANDLE, c->format, {}, u.frame_rw, u.frame_rh});
+        std::vector<VkDescriptorImageInfo> descriptors;
+        UpscaleDisplayDraw({}, descriptors);
+        if (!u.done_this_frame || u.shown == nullptr) return;
+        EndRendering();
+        Barrier(cur_.cb, *u.shown, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT,
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        Barrier(cur_.cb, u.ui_color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT,
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        const VkImageCopy copy{.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                               .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                               .extent = {display.width, display.height, 1}};
+        Fn().vkCmdCopyImage(cur_.cb, u.shown->image, u.shown->layout, u.ui_color.image, u.ui_color.layout, 1, &copy);
+        images_.Transition(cur_.cb, *depth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        Barrier(cur_.cb, u.ui_depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, depth->aspect);
+        const VkImageBlit region{.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                                 .srcOffsets = {{0, 0, 0}, {static_cast<s32>(u.frame_rw), static_cast<s32>(u.frame_rh), 1}},
+                                 .dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                                 .dstOffsets = {{0, 0, 0}, {static_cast<s32>(display.width), static_cast<s32>(display.height), 1}}};
+        Fn().vkCmdBlitImage(cur_.cb, depth->image, depth->current, u.ui_depth.image, u.ui_depth.layout, 1, &region,
+                           VK_FILTER_NEAREST);
+        if ((depth->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+            VkImageBlit stencil = region;
+            stencil.srcSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+            stencil.dstSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+            Fn().vkCmdBlitImage(cur_.cb, depth->image, depth->current, u.ui_depth.image, u.ui_depth.layout, 1,
+                               &stencil, VK_FILTER_NEAREST);
+        }
+        u.ui_source = c;
+        if (!u.ui_logged) {
+            u.ui_logged = true;
+            SSPC_LOG(GPU, Warning, "[Upscale] UI after temporal reconstruction: {}x{} (scene {}x{}), target {:#x}",
+                     display.width, display.height, u.frame_rw, u.frame_rh, c->layout.guest_address);
+        }
+    }
+    if ((!mask && u.ui_source != c) ||
+        (depth != nullptr && depth->layout.guest_address != u.scene_depth_addr)) return;
+    if (u.ui_color.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
+        u.ui_depth.layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+        EndRendering();
+        Barrier(cur_.cb, u.ui_color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        Barrier(cur_.cb, u.ui_depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                u.ui_depth.format == VK_FORMAT_D32_SFLOAT_S8_UINT
+                    ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT);
+    }
+    if (!mask) key.color[0] = u.ui_color.view;
+    if (key.has_depth || key.has_stencil) key.depth = u.ui_depth.view;
+    key.width = u.ui_color.width;
+    key.height = u.ui_color.height;
+    up_ui_draw_ = true;
+    up_ui_scale_x_ = static_cast<float>(key.width) / u.frame_rw;
+    up_ui_scale_y_ = static_cast<float>(key.height) / u.frame_rh;
 }
 
 void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
@@ -459,6 +616,25 @@ void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
     }
     const UpscaleSampled sc = *scene;
     up_sampled_.clear();
+    if (u.done_this_frame) {
+        if (sc.img == u.ui_source) {
+            EndRendering();
+            Barrier(cur_.cb, u.ui_color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+            const VkImageView view = ViewAs(ctx_, u.ui_color, sc.format, sc.components);
+            if (view != VK_NULL_HANDLE) {
+                for (size_t i = 0; i < images.size(); ++i) {
+                    if (images[i].imageView == sc.view) {
+                        images[i].imageView = view;
+                        images[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                        if (i < info_images_.size()) info_images_[i] = nullptr;
+                    }
+                }
+            }
+        }
+        return;
+    }
     const auto fail = [&](std::string why) {
         if (why != u.last_fail) { // (once per distinct reason, not every frame)
             SSPC_LOG(GPU, Warning, "[Upscale] not this frame: {}", why);
@@ -513,7 +689,10 @@ void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
         }
     }
     std::string err;
-    if (!EnsureImage(ctx_, u.color, VK_FORMAT_R8G8B8A8_UNORM, rw, rh,
+    // the inputs' images (and the feature / context) at the base size; this frame renders its top-left rw x rh
+    u32 iw = 0, ih = 0;
+    UpscaleInputSize(rw, rh, iw, ih);
+    if (!EnsureImage(ctx_, u.color, VK_FORMAT_R8G8B8A8_UNORM, iw, ih,
                      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                      false, err) ||
         !EnsureImage(ctx_, u.output, VK_FORMAT_R8G8B8A8_UNORM, out_w, out_h,
@@ -534,25 +713,26 @@ void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
         GlobalBarrier();
     }
     VkCommandBuffer cb = cur_.cb;
-    // (re)create the feature / context: sizes, quality or backend changed
-    const bool changed = u.last_w != rw || u.last_h != rh || u.last_out_w != out_w || u.last_out_h != out_h ||
+    // (re)create the feature / context: sizes, quality or backend changed (the images' size: a dynamic resolution
+    // step only renders less of them - the history stays)
+    const bool changed = u.last_w != iw || u.last_h != ih || u.last_out_w != out_w || u.last_out_h != out_h ||
                          u.last_backend != s.backend || u.last_quality != s.quality;
-    if (use_dlss && u.dlss->NeedsRecreate(rw, rh, out_w, out_h, s.quality, false, u.depth_inverted)) {
+    if (use_dlss && u.dlss->NeedsRecreate(iw, ih, out_w, out_h, s.quality, false, u.depth_inverted)) {
         if (u.last_backend != Upscale::Backend::Off) {
             f.vkDeviceWaitIdle(ctx_.Device());
             u.dlss->ReleaseFeature();
         }
-        if (!u.dlss->CreateFeature(cb, rw, rh, out_w, out_h, s.quality, false, u.depth_inverted, err)) {
+        if (!u.dlss->CreateFeature(cb, iw, ih, out_w, out_h, s.quality, false, u.depth_inverted, err)) {
             fail(err);
             u.dlss.reset();
             u.dlss_why = err;
             return;
         }
-        SSPC_LOG(GPU, Info, "[Upscale] DLSS {}x{} -> {}x{} ({})", rw, rh, out_w, out_h, Upscale::QualityName(s.quality));
+        SSPC_LOG(GPU, Info, "[Upscale] DLSS {}x{} -> {}x{} ({})", iw, ih, out_w, out_h, Upscale::QualityName(s.quality));
     }
-    if (use_fsr && u.fsr->NeedsRecreate(rw, rh, out_w, out_h, false, u.depth_inverted)) {
+    if (use_fsr && u.fsr->NeedsRecreate(iw, ih, out_w, out_h, false, u.depth_inverted)) {
         f.vkDeviceWaitIdle(ctx_.Device());
-        if (!u.fsr->CreateContext(rw, rh, out_w, out_h, false, u.depth_inverted, err)) {
+        if (!u.fsr->CreateContext(iw, ih, out_w, out_h, false, u.depth_inverted, err)) {
             fail(err);
             u.fsr.reset();
             u.fsr_why = err;
@@ -562,8 +742,8 @@ void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
     if (changed) {
         u.reset = true;
     }
-    u.last_w = rw;
-    u.last_h = rh;
+    u.last_w = iw;
+    u.last_h = ih;
     u.last_out_w = out_w;
     u.last_out_h = out_h;
     u.last_backend = s.backend;
@@ -681,6 +861,7 @@ void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
             VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_SHADER_READ_BIT);
     VkImageView shown_view = out_view;
+    u.shown = &u.output;
     // DLSS has no sharpening: RCAS over its output with the player's sharpness (FSR applied its own)
     if (use_dlss && in.sharpness > 0.0f &&
         EnsureRcas(ctx_, u.rcas_set, u.rcas_layout, u.rcas_pipeline) &&
@@ -706,6 +887,7 @@ void Executor::UpscaleDisplayDraw(const std::array<CachedImage*, 8>& color,
                 VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
         if (const VkImageView v = ViewAs(ctx_, u.sharpened, sc.format, sc.components); v != VK_NULL_HANDLE) {
             shown_view = v;
+            u.shown = &u.sharpened;
         }
     }
     // the draw samples the upscaled scene in the scene's place
@@ -832,7 +1014,8 @@ void Executor::UpscaleFrameGenInputs(s32 frame, CachedImage* display) {
     if (!taken) {
         return;
     }
-    const u32 rw = u.depth.width, rh = u.depth.height; // (this frame's render size)
+    // this frame's render size (the top-left part of the images with dynamic resolution)
+    const u32 rw = u.frame_rw != 0 ? u.frame_rw : u.depth.width, rh = u.frame_rh != 0 ? u.frame_rh : u.depth.height;
     Presenter::FrameGenSource src;
     src.depth = u.depth.image;
     src.motion = u.motion.image;
@@ -881,6 +1064,8 @@ void Executor::UpscaleOnFlip() {
     }
     UpscaleState& u = *up_;
     u.snapshot_valid = false;
+    u.ui_source = nullptr;
+    u.shown = nullptr;
     u.velocity_open = false;
     u.done_this_frame = false;
     u.jitter_this_frame = false;

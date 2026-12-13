@@ -134,6 +134,7 @@ add_library(sspc_runtime STATIC
     src/runtime/gpu/host_shaders.cpp
     src/runtime/gpu/image_layout.cpp
     src/runtime/gpu/native_backend.cpp
+    src/runtime/gpu/dyn_res.cpp
     src/runtime/gpu/parallel_cp.cpp
     src/runtime/gpu/native_gbuffer_prep.cpp
     src/runtime/gpu/cp_mode.cpp
