@@ -1476,7 +1476,19 @@ void RunGame(const App::Config& cfg) {
     if (own_loader) {
         // The bridge's users (controller slots, save/trophy folders by user id) live in memory
         // only: the four default users 1000..1003, the ids SecondSonPC's UserService uses.
-        UserManagement.GetUsers() = UserManagement.CreateDefaultUsers();
+        // CreateDefaultUsers also creates home directories and opens shadPS4's save-migration
+        // dialog on a fresh install. This runtime owns its save paths and must not migrate
+        // an unrelated install (or block unattended startup behind that dialog).
+        auto& users = UserManagement.GetUsers();
+        users = {};
+        for (int slot = 0; slot < 4; ++slot) {
+            ::User user;
+            user.user_id = 1000 + slot;
+            user.user_name = slot == 0 ? "shadPS4" : fmt::format("shadPS4-{}", slot + 1);
+            user.user_color = slot + 1;
+            user.player_index = slot + 1;
+            users.user.push_back(std::move(user));
+        }
         SSPC_LOG(Bridge, Info,
                  "bridge configuration from SecondSonPC.toml only; config.json, custom_configs, "
                  "users.json and keys.json in {} are not read",
