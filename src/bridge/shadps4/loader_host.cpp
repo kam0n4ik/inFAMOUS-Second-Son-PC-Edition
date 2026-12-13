@@ -15,6 +15,7 @@
 #include "base/lifecycle.h"
 #include "base/log.h"
 #include "bridge/shadps4/memory_host.h"
+#include "bridge/shadps4/native_memory.h"
 #include "common/elf_info.h"
 #include "common/thread.h"
 #include "core/cpu_patches.h"
@@ -58,6 +59,22 @@ public:
     LoaderHost() : memory_{Core::GetGuestVirtualMemory()}, physical_{Core::GetGuestPhysicalMemory()} {}
 
     u64 ReserveModule(u64 desired, u64 size, std::string_view name) override {
+        // Module bases are hints. A host allocation may leave the preferred
+        // 2 GiB base in a gap; the VM intentionally rejects searches in gaps.
+        // Start at the next owned range instead, without changing VM semantics.
+        if (const auto native = GetNativeGame(); native.vm != nullptr) {
+            for (const auto& range : native.vm->GetLayout().ranges) {
+                if (range.End() <= desired) {
+                    continue;
+                }
+                if (desired < range.base) {
+                    SSPC_LOG(Loader, Info, "module {}: preferred base {:#x} is in a host gap; searching from {:#x}",
+                             name, desired, range.base);
+                    desired = range.base;
+                }
+                break;
+            }
+        }
         void* out = nullptr;
         const s32 r = memory_.Map(&out, {.addr = desired,
                                          .size = size,

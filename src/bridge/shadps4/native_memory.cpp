@@ -439,6 +439,19 @@ bool InstallNativeMemory(const App::Config& cfg, s32 sdk_version, u32 psf_attrib
     layout.commit = cfg.memory_commit_on_demand ? Memory::CommitMode::OnDemand : Memory::CommitMode::Upfront;
     std::string error;
     auto vm = Memory::VirtualMemory::Create(layout, &error);
+    // The host map is a snapshot: Windows or another startup thread can allocate
+    // into it before reservation. Replan only address-space races, before any
+    // guest mappings exist. Failed Create calls release partial reservations.
+    for (unsigned retry = 0; vm == nullptr && retry < 3 &&
+                             (error.find("is not free on the host") != std::string::npos ||
+                              error.starts_with("cannot reserve [")); ++retry) {
+        SSPC_LOG(Memory, Warning, "Guest address-space snapshot changed; replanning ({}/3): {}", retry + 1, error);
+        layout = Memory::GameLayout(HostRegions(granularity), static_cast<u32>(sdk_version), build,
+                                    granularity, cfg.extra_dmem_mib, cfg.extra_fmem_mib);
+        layout.commit = cfg.memory_commit_on_demand ? Memory::CommitMode::OnDemand : Memory::CommitMode::Upfront;
+        error.clear();
+        vm = Memory::VirtualMemory::Create(layout, &error);
+    }
     if (vm == nullptr) {
         SSPC_LOG(Memory, Critical, "--native memory: SecondSonPC's memory manager cannot take the guest address space: {}",
                  error);
